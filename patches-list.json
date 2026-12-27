@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.8.10",
+  "version": "1.8.12",
   "patches": [
     {
       "name": "Arctic Shift restore",
@@ -134,7 +134,7 @@
     },
     {
       "name": "Editor image and GIF upload",
-      "description": "Uploads images and GIFs straight to Reddit when you write or edit a comment, using the image button. Also adds keyboard GIF upload: tap markdown (the far left icon) in the editor to turn it on. Explains when a subreddit doesn't allow images or GIFs.",
+      "description": "Uploads images, GIFs, and videos straight to Reddit in posts, comments, and edits (streaming S3 uploads with JPEG video thumbnails). Adds optional body text on media posts and a Post as GIF toggle for videos. Also adds keyboard GIF upload and explains subreddit comment media rules.",
       "default": true,
       "category": null,
       "compatiblePackages": [
