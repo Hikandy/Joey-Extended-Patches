@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-26T00:58:00",
-  "description": "## 1.8.10\n\n### Features\n* **Hold-to-preview (Media Peek) for YouTube posts:** Long-pressing a YouTube post thumbnail or card image now plays the video directly inside Joey's Media Peek overlay via ExoPlayer, matching regular videos.\n* **Lifecycle & fallback guards for Peek:** If the finger is lifted mid-extraction, playback is cleanly cancelled instead of leaking an ExoPlayer. If extraction fails (e.g. age-restricted video), Peek shows the static thumbnail instead of launching an external app or finishing `HomeActivity`.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.10/patches-1.8.10.mpp",
+  "created_at": "2026-12-28T00:15:00",
+  "description": "## 1.8.11\n\n### Fixes & Features\n* **Video & GIF uploads restored:** Re-enabled the native `video/*` and `image/gif` file picker in both posts and comments/text-posts (previously blocked by a placeholder toast).\n* **Streaming post media uploads:** Added `PostUpload` to upload post images, GIFs, and videos directly to Reddit via streaming multipart S3 uploads (32 KB buffer, 120s timeout, cancel support, magic-byte MIME detection including `.mov`/`video/quicktime`, and JPEG poster thumbnails).\n* **Body text on media posts:** Added an optional multi-line body text field and a **Post as GIF (no sound)** toggle (shown for uploaded videos) on the Submit Media tab, wired into `/api/submit` (`image`, `video`, `videogif`, `link`) with draft-discard protection on Back.\n* **Comment/text-post improvements:** `EditorUpload` now streams `.mp4` and `.mov` video uploads and converts inline `reddit-media:` markers in `self` posts to `richtext_json`.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.11/patches-1.8.11.mpp",
   "signature_download_url": "",
-  "version": "1.8.10"
+  "version": "1.8.11"
 }

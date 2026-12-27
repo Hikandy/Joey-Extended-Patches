@@ -65,13 +65,13 @@ public final class EditorUpload {
         return true;
     }
 
-    /** Single comment MP4. MOV files and post videos stay on Joey's own paths. */
+    /** Single comment MP4 or MOV. Post videos go through PostUpload. */
     public static boolean clip(Activity activity, List<?> uris, boolean post) {
         if (post || activity == null || uris == null || uris.size() != 1) return false;
         Object item = uris.get(0);
         if (!(item instanceof Uri)) return false;
         String mime = mime(activity, (Uri) item, name((Uri) item));
-        if (!"video/mp4".equals(mime)) return false;
+        if (!"video/mp4".equals(mime) && !"video/quicktime".equals(mime)) return false;
         start(activity, uris);
         return true;
     }
@@ -182,6 +182,25 @@ public final class EditorUpload {
             trace("edit request " + thing + " richtext " + rich);
         } catch (Throwable failure) {
             trace("edit media skipped: " + failure);
+        }
+    }
+
+    /**
+     * A self post containing inline `reddit-media:` markers: converts text to `richtext_json`
+     * without requiring a `thing_id` parameter.
+     */
+    static void attachSelfPost(Map<String, String> params) {
+        if (params == null) return;
+        String body = params.get("text");
+        if (body == null || !body.contains("reddit-media:")) return;
+        try {
+            String rich = document(body);
+            params.put("richtext_json", rich);
+            params.put("text", "");
+            params.put("api_type", "json");
+            trace("self post richtext " + rich);
+        } catch (Throwable failure) {
+            trace("self post media skipped: " + failure);
         }
     }
 
@@ -358,13 +377,15 @@ public final class EditorUpload {
         String token = token(activity);
         String name = name(file);
         String mime = mime(activity, file, name);
-        byte[] bytes = read(activity, file);
         boolean gif = "image/gif".equals(mime);
-        boolean video = "video/mp4".equals(mime);
+        boolean mov = "video/quicktime".equals(mime);
+        boolean video = "video/mp4".equals(mime) || mov;
         if (gif) {
             if (!name.endsWith(".gif")) name = "image.gif";
         } else if ("image/webp".equals(mime)) {
             if (!name.endsWith(".webp")) name = "image.webp";
+        } else if (mov) {
+            if (!name.endsWith(".mov")) name = "video.mov";
         } else if (video) {
             if (!name.endsWith(".mp4")) name = "video.mp4";
         } else if (!name.endsWith(".jpg") && !name.endsWith(".jpeg") && !name.endsWith(".png")) {
@@ -389,7 +410,19 @@ public final class EditorUpload {
             listen = new VideoListen(address);
             listen.begin();
         }
-        send(args, bytes, name);
+        if (clip) {
+            java.io.File temp = new java.io.File(activity.getCacheDir(),
+                    "mm_comment_tmp_" + System.currentTimeMillis() + (mov ? ".mov" : ".mp4"));
+            try {
+                copyToFile(activity, file, temp);
+                sendFile(args, temp, name);
+            } finally {
+                temp.delete();
+            }
+        } else {
+            byte[] bytes = read(activity, file);
+            send(args, bytes, name);
+        }
         if (listen != null) id = listen.await();
         String kind = clip ? "video" : (gif ? "gif" : "img");
         String marker = "![](reddit-media:" + kind + ":" + id + ")";
@@ -561,7 +594,8 @@ public final class EditorUpload {
             if (name.endsWith(".png")) mime = "image/png";
             else if (name.endsWith(".gif")) mime = "image/gif";
             else if (name.endsWith(".webp")) mime = "image/webp";
-            else if (name.endsWith(".mp4")) mime = "video/mp4";
+            else if (name.endsWith(".mov")) mime = "video/quicktime";
+            else if (name.endsWith(".mp4") || name.endsWith(".m4v")) mime = "video/mp4";
             else mime = "image/jpeg";
         }
         if ("image/jpg".equals(mime)) mime = "image/jpeg";
@@ -638,6 +672,54 @@ public final class EditorUpload {
                 + value + "\r\n").getBytes(StandardCharsets.UTF_8));
     }
 
+    private static String sendFile(JSONObject args, java.io.File file, String name) throws Exception {
+        String action = args.getString("action");
+        if (action.startsWith("//")) action = "https:" + action;
+        JSONArray fields = args.getJSONArray("fields");
+        String boundary = UUID.randomUUID().toString();
+        ByteArrayOutputStream prefixBuf = new ByteArrayOutputStream();
+        for (int i = 0; i < fields.length(); i++) {
+            JSONObject field = fields.getJSONObject(i);
+            part(prefixBuf, boundary, field.getString("name"), field.getString("value"));
+        }
+        prefixBuf.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+                + name + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        byte[] prefix = prefixBuf.toByteArray();
+        byte[] suffix = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
+        long totalLen = prefix.length + file.length() + suffix.length;
+        HttpURLConnection conn = (HttpURLConnection) new URL(action).openConnection();
+        conn.setConnectTimeout(30000);
+        conn.setReadTimeout(120000);
+        conn.setDoOutput(true);
+        conn.setRequestMethod("POST");
+        conn.setFixedLengthStreamingMode(totalLen);
+        conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        try (OutputStream out = conn.getOutputStream();
+             InputStream in = new java.io.FileInputStream(file)) {
+            out.write(prefix);
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.write(suffix);
+            out.flush();
+        }
+        int code = conn.getResponseCode();
+        String response = readResponse(conn);
+        conn.disconnect();
+        if (code / 100 != 2) throw new IllegalStateException("The upload did not finish");
+        return response;
+    }
+
+    private static void copyToFile(Activity activity, Uri file, java.io.File dest) throws Exception {
+        try (InputStream in = activity.getContentResolver().openInputStream(file);
+             OutputStream out = new java.io.FileOutputStream(dest)) {
+            if (in == null) throw new IllegalStateException("The selected file could not be read");
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
     private static byte[] read(Activity activity, Uri file) throws Exception {
         try (InputStream in = activity.getContentResolver().openInputStream(file)) {
             if (in == null) throw new IllegalStateException("The selected file could not be read");
@@ -649,7 +731,7 @@ public final class EditorUpload {
         }
     }
 
-    private static String readResponse(HttpURLConnection conn) throws Exception {
+    static String readResponse(HttpURLConnection conn) throws Exception {
         InputStream in;
         try {
             in = conn.getResponseCode() / 100 == 2 ? conn.getInputStream() : conn.getErrorStream();

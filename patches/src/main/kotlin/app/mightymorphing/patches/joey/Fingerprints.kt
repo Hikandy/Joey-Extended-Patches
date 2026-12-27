@@ -1175,3 +1175,31 @@ object PeekActionFingerprint : Fingerprint(
     returnType = "V",
     parameters = listOf("Landroid/view/View;", "I"),
 )
+
+object SubmitActivityCreateFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/SubmitActivity;",
+    name = "onCreate",
+    returnType = "V",
+    parameters = listOf("Landroid/os/Bundle;"),
+)
+
+object SubmitActivityApplyBuilderFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/SubmitActivity;",
+    name = "w4",
+    returnType = "V",
+    parameters = listOf("Lnet/dean/jraw/managers/AccountManager\$b;"),
+)
+
+object SubmitActivityBackPressedFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/SubmitActivity;",
+    name = "onBackPressed",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+object PostSubmitFingerprint : Fingerprint(
+    definingClass = "Lnet/dean/jraw/managers/AccountManager;",
+    name = "u",
+    returnType = "Lnet/dean/jraw/http/m;",
+    parameters = listOf("Lnet/dean/jraw/managers/AccountManager\$b;", "Lu7/a;", "Ljava/lang/String;"),
+)
