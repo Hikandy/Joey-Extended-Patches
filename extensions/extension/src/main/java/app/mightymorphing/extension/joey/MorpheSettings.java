@@ -129,7 +129,7 @@ public final class MorpheSettings {
         return undeleteControls;
     }
 
-    /** Open removed content on Reveddit. Off until turned on; it only opens on a tap. */
+    /** Restore via Arctic Shift. Off until turned on; it only ever fetches on a tap. */
     public static boolean undelete(Context context) {
         return prefs(context).getBoolean(KEY_UNDELETE, false);
     }

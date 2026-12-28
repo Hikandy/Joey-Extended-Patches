@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-28T23:59:00",
-  "description": "## 1.8.18\n\n### Removed Content\n* **Replaced Arctic Shift with Reveddit:** Tapping the **Reveddit** button on removed or deleted posts and comments now opens the item directly on `reveddit.com` in Joey's configured browser (Arctic Shift's API is currently offline). Removes the background request pool and polling timer so there is zero background overhead.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.18/patches-1.8.18.mpp",
+  "created_at": "2026-12-29T00:25:00",
+  "description": "## 1.8.19\n\n### Removed Content\n* **Reverted to Arctic Shift:** Restored the original inline Arctic Shift restore button (undoing the Reveddit browser link change from v1.8.18).\n\n### Search\n* **Full subreddit search results:** Sidebar subreddit search now queries paginated `GET /subreddits/search?limit=100` (up to ~250 results across 3 pages, stopping early on partial pages) instead of Reddit's small 5–10 result autocomplete cap. Keeps a single-word prefix fallback for exact short matches and respects your NSFW preference.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.19/patches-1.8.19.mpp",
   "signature_download_url": "",
-  "version": "1.8.18"
+  "version": "1.8.19"
 }

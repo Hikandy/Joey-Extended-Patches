@@ -23,6 +23,7 @@ private const val DOWNLOADS = "Lapp/mightymorphing/extension/joey/MediaDownload;
 private const val ALBUM = "Lapp/mightymorphing/extension/joey/AlbumChrome;"
 private const val SUPER_ZOOM = "Lapp/mightymorphing/extension/joey/SuperZoom;"
 private const val IMGUR = "Lapp/mightymorphing/extension/joey/ImgurViewer;"
+private const val SUBREDDIT_SEARCH = "Lapp/mightymorphing/extension/joey/SubredditSearch;"
 
 private val mediaResources = resourcePatch {
     compatibleWith(JOEY)
@@ -331,12 +332,41 @@ internal val mediaHooksPatch = bytecodePatch {
     }
 }
 
+/** Sidebar subreddit search (SearchSubredditTask -> r7.e.E(query, includeOver18)). */
+private object SubredditSearchEndpointFingerprint : Fingerprint(
+    definingClass = "Lr7/e;",
+    name = "E",
+    returnType = "Ljava/util/List;",
+    parameters = listOf("Ljava/lang/String;", "Z"),
+)
+
+internal val subredditSearchHooksPatch = bytecodePatch(
+    description = "Loads full subreddit search results instead of Reddit's small autocomplete cap.",
+) {
+    compatibleWith(JOEY)
+    extendWith("extensions/extension.mpe")
+
+    execute {
+        val search = SubredditSearchEndpointFingerprint.method
+        search.insertAt(
+            0,
+            """
+            invoke-static {p0, p1, p2}, $SUBREDDIT_SEARCH->search(Ljava/lang/Object;Ljava/lang/String;Z)Ljava/util/List;
+            move-result-object v0
+            if-eqz v0, :joey_subreddit_search
+            return-object v0
+            """,
+            ExternalLabel("joey_subreddit_search", search.instructions[0]),
+        )
+    }
+}
+
 @Suppress("unused")
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
     description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
         "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, and smooth swipe-to-dismiss on photos. Also turns off " +
-        "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, and adds subreddit suffix filters with " +
+        "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, loads full subreddit search results, and adds subreddit suffix filters with " +
         "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
     default = true,
 ) {
@@ -348,5 +378,6 @@ val mediaAndTweaksPatch = bytecodePatch(
         disableTooltipsHooksPatch,
         searchKeyboardHooksPatch,
         subredditFiltersHooksPatch,
+        subredditSearchHooksPatch,
     )
 }
