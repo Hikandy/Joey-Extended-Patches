@@ -330,6 +330,7 @@ public final class MoreComments {
         reply.text = body == null ? "" : String.valueOf(call(body, "string"));
         reply.headers = call(response, "headers");
         RateLimit.reply(reply.code, reply.headers);
+        ApiUsage.record(reply.code, reply.headers);
         ApiTrace.external("morechildren", url, reply.code, reply.ms, reply.code >= 400 ? "HttpError" + reply.code : "");
         Object proto = call(response, "protocol");
         if (proto != null) reply.protocol = proto.toString().toUpperCase(Locale.ROOT);

@@ -530,6 +530,7 @@ public final class Sidebar {
                 paintMark(row, name, label, palette, density);
             }
         }
+        ApiUsage.styleForAccount(item, palette);
 
         View arrow = find(item, "drawer_top_drop_down_arrow");
         if (arrow != null) {
@@ -616,7 +617,7 @@ public final class Sidebar {
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
             if (child instanceof TextView || child instanceof ImageView) continue;
-            if ("morphe_user_mark".equals(child.getTag())) continue;
+            if ("morphe_user_mark".equals(child.getTag()) || "morphe_api_usage".equals(child.getTag())) continue;
             String type = child.getClass().getName();
             if (type.contains("ConfigViews") || type.contains("CRecyler") || child instanceof ViewGroup) {
                 fill(child, color);

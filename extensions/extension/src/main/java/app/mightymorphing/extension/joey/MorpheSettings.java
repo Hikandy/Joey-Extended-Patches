@@ -42,6 +42,7 @@ public final class MorpheSettings {
     private static final String KEY_LINK_PREVIEW_LIMIT = "link_preview_limit";
     private static final String KEY_TOOLTIPS = "tooltips_disabled";
     private static final String KEY_UNDELETE = "undelete_arctic_shift";
+    private static final String KEY_API_USAGE_BADGE = "api_usage_badge";
     static final String KEY_DEFER_COMMENTS = "defer_neighbour_comments";
     static final String KEY_WAIT_RATE_LIMIT = "wait_out_rate_limit";
     private static final int ACCENT = 0xFFF0A202;
@@ -55,6 +56,7 @@ public final class MorpheSettings {
     private static boolean showHideControls;
     private static boolean modernUiControls;
     private static boolean undeleteControls;
+    private static boolean apiUsageControls;
     private static boolean rateLimitControls;
     private static boolean mediaEnhancementControls;
     private static boolean linkPreviewControls;
@@ -123,6 +125,24 @@ public final class MorpheSettings {
 
     public static void enableUndelete() {
         undeleteControls = true;
+    }
+
+    public static void enableApiUsage() {
+        apiUsageControls = true;
+    }
+
+    public static boolean apiUsageControls() {
+        return apiUsageControls;
+    }
+
+    /** Show live Reddit API usage badge next to username in sidebar. On by default. */
+    public static boolean apiUsageBadge(Context context) {
+        return context == null || prefs(context).getBoolean(KEY_API_USAGE_BADGE, true);
+    }
+
+    public static void saveApiUsageBadge(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_API_USAGE_BADGE, on).apply();
+        ApiUsage.setEnabled(on);
     }
 
     public static boolean undeleteControls() {
@@ -203,7 +223,7 @@ public final class MorpheSettings {
 
         if (!mediaControls && !backupControls && !showHideControls && !modernUiControls
                 && !undeleteControls && !rateLimitControls && !linkPreviewControls
-                && !youtubePlayerControls) return;
+                && !youtubePlayerControls && !apiUsageControls) return;
         try {
             int id = activity.getResources().getIdentifier(
                     "setting_item_comments_clickable", "id", activity.getPackageName());

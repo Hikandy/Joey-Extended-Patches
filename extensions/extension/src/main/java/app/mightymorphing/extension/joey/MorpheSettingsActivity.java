@@ -172,6 +172,18 @@ public final class MorpheSettingsActivity extends Activity {
             yt.addView(ytQuality);
             column.addView(yt);
         }
+        if (MorpheSettings.apiUsageControls()) {
+            LinearLayout api = new LinearLayout(activity);
+            api.setOrientation(LinearLayout.VERTICAL);
+            applyCardContainer(api, activity, density);
+            api.setLayoutParams(cardLayoutParams(activity, density));
+            api.addView(sectionTitle(activity, "API usage"));
+            api.addView(toggleRow(activity, "API usage badge",
+                    "Show live Reddit API hits next to your username in the sidebar (tap for details)",
+                    MorpheSettings.apiUsageBadge(activity),
+                    (button, checked) -> MorpheSettings.saveApiUsageBadge(activity, checked)));
+            column.addView(api);
+        }
         if (MorpheSettings.undeleteControls()) {
             LinearLayout removed = new LinearLayout(activity);
             removed.setOrientation(LinearLayout.VERTICAL);
