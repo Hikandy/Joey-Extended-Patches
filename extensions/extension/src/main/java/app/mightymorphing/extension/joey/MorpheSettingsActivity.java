@@ -223,6 +223,10 @@ public final class MorpheSettingsActivity extends Activity {
                     "Deep tiled zoom (20x+) and full-sharpness tiles on photos",
                     ModernUi.superZoom(activity),
                     (btn, checked) -> ModernUi.setSuperZoom(activity, checked)));
+            media.addView(toggleRow(activity, "Imgur albums in viewer",
+                    "Open Imgur albums and galleries inside Joey instead of the browser",
+                    ModernUi.imgurViewer(activity),
+                    (btn, checked) -> ModernUi.setImgurViewer(activity, checked)));
             column.addView(media);
         }
         if (MorpheSettings.modernUiControls()) {

@@ -22,6 +22,7 @@ private const val POSTS = "Lapp/mightymorphing/extension/joey/PostLayout;"
 private const val DOWNLOADS = "Lapp/mightymorphing/extension/joey/MediaDownload;"
 private const val ALBUM = "Lapp/mightymorphing/extension/joey/AlbumChrome;"
 private const val SUPER_ZOOM = "Lapp/mightymorphing/extension/joey/SuperZoom;"
+private const val IMGUR = "Lapp/mightymorphing/extension/joey/ImgurViewer;"
 
 private val mediaResources = resourcePatch {
     compatibleWith(JOEY)
@@ -186,6 +187,63 @@ internal val mediaHooksPatch = bytecodePatch {
             """
             invoke-static {p0}, $SUPER_ZOOM->onReady(Landroid/view/View;)V
             """,
+        )
+
+        // Native Imgur album/gallery viewer hooks: restore IAActivity launch, fix SEO-slug ID
+        // extraction, and replace Joey's defunct Imgur API loader.
+        val imgurOpen = Fingerprint(
+            definingClass = "Lz8/e;",
+            name = "b",
+            returnType = "V",
+            parameters = listOf("Ljava/lang/String;", "Landroid/content/Context;"),
+        ).method
+        imgurOpen.insertAt(
+            0,
+            """
+            invoke-static {p0, p1}, $IMGUR->openAlbum(Ljava/lang/String;Landroid/content/Context;)Z
+            move-result v0
+            if-eqz v0, :joey_imgur_open
+            return-void
+            """,
+            ExternalLabel("joey_imgur_open", imgurOpen.instructions[0]),
+        )
+
+        val imgurId = Fingerprint(
+            definingClass = "Lz8/d;",
+            name = "e",
+            returnType = "Ljava/lang/String;",
+            parameters = listOf("Ljava/lang/String;"),
+        ).method
+        imgurId.insertAt(
+            0,
+            """
+            invoke-static {p0}, $IMGUR->extractAlbumKey(Ljava/lang/String;)Ljava/lang/String;
+            move-result-object v0
+            invoke-virtual {v0}, Ljava/lang/String;->isEmpty()Z
+            move-result v1
+            if-nez v1, :joey_imgur_id
+            return-object v0
+            """,
+            ExternalLabel("joey_imgur_id", imgurId.instructions[0]),
+        )
+
+        // z8.d$a.c has registers=2, ins=2 (no v* locals). p0 (this) is never read by the original
+        // method, so reuse p0 only for checking/returning the fetched JSON; p1 stays intact on fallback.
+        val imgurFetch = Fingerprint(
+            definingClass = "Lz8/d\$a;",
+            name = "c",
+            returnType = "Ljava/lang/String;",
+            parameters = listOf("Ljava/lang/String;"),
+        ).method
+        imgurFetch.insertAt(
+            0,
+            """
+            invoke-static {p1}, $IMGUR->fetchAlbumJson(Ljava/lang/String;)Ljava/lang/String;
+            move-result-object p0
+            if-eqz p0, :joey_imgur_fetch
+            return-object p0
+            """,
+            ExternalLabel("joey_imgur_fetch", imgurFetch.instructions[0]),
         )
 
         // Joey leaves fullscreen when a screen opens with its Immersive mode off (BaseActivity.B1),

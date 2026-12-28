@@ -68,6 +68,7 @@ public final class ModernUi {
     public static final String KEY_ALBUM_VIEWER = "album_viewer";
     public static final String KEY_HORIZONTAL_ALBUM = "horizontal_album";
     public static final String KEY_SUPER_ZOOM = "super_zoom";
+    public static final String KEY_IMGUR_VIEWER = "imgur_viewer";
     public static final String KEY_CLASSIC_DOWNLOADS = "classic_download_button";
     public static final String KEY_HIDE_CONTROLS_ON_OPEN = "hide_controls_on_open";
     public static final String KEY_HIDE_ICON = "hide_subreddit_icon";
@@ -1122,6 +1123,15 @@ public final class ModernUi {
 
     public static void setSuperZoom(Context context, boolean enabled) {
         getPrefs(context).edit().putBoolean(KEY_SUPER_ZOOM, enabled).apply();
+    }
+
+    /** Open Imgur albums and galleries natively in Joey's IAActivity viewer. */
+    public static boolean imgurViewer(Context context) {
+        return context != null && getPrefs(context).getBoolean(KEY_IMGUR_VIEWER, true);
+    }
+
+    public static void setImgurViewer(Context context, boolean enabled) {
+        getPrefs(context).edit().putBoolean(KEY_IMGUR_VIEWER, enabled).apply();
     }
 
     /** Classic only: the download button beside Joey's save star. Modern uses Post buttons & menu. */
