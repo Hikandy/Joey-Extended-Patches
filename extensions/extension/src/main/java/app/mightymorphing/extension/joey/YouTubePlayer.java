@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.graphics.Rect;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -163,6 +164,62 @@ public final class YouTubePlayer {
     private static volatile Object sExoSimpleCache;
     private static volatile boolean sExoCacheInitFailed;
     private static volatile Object sYtOkHttpClient;
+    private static volatile OkHttpHandles sOkHttpHandles;
+
+    private static final class OkHttpHandles {
+        final ClassLoader loader;
+        final Method mMediaTypeParse;
+        final Method mRequestBodyCreate;
+        final Constructor<?> cReqBuilder;
+        final Method mUrl;
+        final Method mHeader;
+        final Method mPost;
+        final Method mBuild;
+        final Method mNewCall;
+        final Method mExecute;
+        final Method mCode;
+        final Method mBody;
+        final Method mBodyString;
+        final Method mClose;
+
+        OkHttpHandles(ClassLoader cl, Class<?> clientClass) throws Exception {
+            this.loader = cl;
+            Class<?> mtCls = Class.forName("okhttp3.MediaType", true, cl);
+            Class<?> rbCls = Class.forName("okhttp3.RequestBody", true, cl);
+            Class<?> reqBuilderCls = Class.forName("okhttp3.Request$Builder", true, cl);
+            Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
+            Class<?> callCls = Class.forName("okhttp3.Call", true, cl);
+            Class<?> respCls = Class.forName("okhttp3.Response", true, cl);
+            Class<?> respBodyCls = Class.forName("okhttp3.ResponseBody", true, cl);
+
+            this.mMediaTypeParse = mtCls.getMethod("parse", String.class);
+            this.mRequestBodyCreate = rbCls.getMethod("create", mtCls, byte[].class);
+            this.cReqBuilder = reqBuilderCls.getConstructor();
+            this.mUrl = reqBuilderCls.getMethod("url", String.class);
+            this.mHeader = reqBuilderCls.getMethod("header", String.class, String.class);
+            this.mPost = reqBuilderCls.getMethod("post", rbCls);
+            this.mBuild = reqBuilderCls.getMethod("build");
+            this.mNewCall = clientClass.getMethod("newCall", reqCls);
+            this.mExecute = callCls.getMethod("execute");
+            this.mCode = respCls.getMethod("code");
+            this.mBody = respCls.getMethod("body");
+            this.mBodyString = respBodyCls.getMethod("string");
+            this.mClose = respCls.getMethod("close");
+        }
+    }
+
+    private static OkHttpHandles okHttpHandles(Object client) throws Exception {
+        ClassLoader cl = client.getClass().getClassLoader();
+        OkHttpHandles h = sOkHttpHandles;
+        if (h != null && h.loader == cl) return h;
+        synchronized (YouTubePlayer.class) {
+            h = sOkHttpHandles;
+            if (h != null && h.loader == cl) return h;
+            h = new OkHttpHandles(cl, client.getClass());
+            sOkHttpHandles = h;
+            return h;
+        }
+    }
     private static volatile String sCachedVisitorData;
     private static volatile long sCachedVisitorExpiresAtMs;
     private static volatile long sVrBotBlockedUntilMs;
@@ -683,11 +740,12 @@ public final class YouTubePlayer {
     }
 
     /**
-     * Hooked at the start of HomeActivity.onResume().
+     * Hooked at the start of BaseActivity.onResume().
      * Re-triggers centered-card autoplay after returning from a post or background.
      */
     public static void onHomeResumed(Activity activity) {
-        if (activity == null) return;
+        if (activity == null || !BatteryCleanup.isFeedActivityName(activity.getClass().getName())) return;
+        if (!isFeedAutoplayEnabled()) return;
         cancelResumePending(activity);
         Runnable task = new Runnable() {
             @Override
@@ -713,12 +771,40 @@ public final class YouTubePlayer {
     }
 
     /**
-     * Hooked at the start of HomeActivity.onPause().
-     * Cancels any pending resume-autoplay re-trigger.
+     * Hooked at the start of BaseActivity.onPause().
+     * Cancels any pending resume-autoplay re-trigger and queued feed debounce tasks for this Activity.
      */
     public static void onHomePaused(Activity activity) {
-        if (activity == null) return;
+        if (activity == null || !BatteryCleanup.isFeedActivityName(activity.getClass().getName())) return;
         cancelResumePending(activity);
+        cancelFeedPendingForActivity(activity);
+    }
+
+    private static void cancelFeedPendingForActivity(Activity activity) {
+        java.util.ArrayList<Runnable> toRemove = null;
+        synchronized (FEED_PENDING) {
+            for (Map.Entry<Object, FeedPending> e : FEED_PENDING.entrySet()) {
+                Object holder = e.getKey();
+                FeedPending fp = e.getValue();
+                if (holder == null || fp == null) continue;
+                View v = feedView(holder);
+                Activity owner = v != null ? unwrapActivity(v.getContext()) : null;
+                if (owner != activity) continue;
+                fp.gen++;
+                fp.inFlight = false;
+                fp.url = null;
+                if (fp.pending != null) {
+                    if (toRemove == null) toRemove = new java.util.ArrayList<>();
+                    toRemove.add(fp.pending);
+                    fp.pending = null;
+                }
+            }
+        }
+        if (toRemove != null) {
+            for (int i = 0; i < toRemove.size(); i++) {
+                MAIN.removeCallbacks(toRemove.get(i));
+            }
+        }
     }
 
     private static void cancelResumePending(Activity activity) {
@@ -2022,43 +2108,40 @@ public final class YouTubePlayer {
                 client = builder.getClass().getMethod("build").invoke(builder);
                 sYtOkHttpClient = client;
             }
-            Class<?> mtCls = Class.forName("okhttp3.MediaType");
-            Object mt = mtCls.getMethod("parse", String.class).invoke(null, "application/json; charset=utf-8");
-            Class<?> rbCls = Class.forName("okhttp3.RequestBody");
-            Object body = rbCls.getMethod("create", mtCls, byte[].class).invoke(null, mt, payload);
-            Class<?> reqBuilderCls = Class.forName("okhttp3.Request$Builder");
-            Object rb = reqBuilderCls.getConstructor().newInstance();
-            Method header = reqBuilderCls.getMethod("header", String.class, String.class);
-            reqBuilderCls.getMethod("url", String.class).invoke(rb, url);
-            header.invoke(rb, "User-Agent", userAgent);
-            header.invoke(rb, "Origin", "https://www.youtube.com");
+            OkHttpHandles h = okHttpHandles(client);
+            Object mt = h.mMediaTypeParse.invoke(null, "application/json; charset=utf-8");
+            Object body = h.mRequestBodyCreate.invoke(null, mt, payload);
+            Object rb = h.cReqBuilder.newInstance();
+            h.mUrl.invoke(rb, url);
+            h.mHeader.invoke(rb, "User-Agent", userAgent);
+            h.mHeader.invoke(rb, "Origin", "https://www.youtube.com");
             if (clientId != null && !clientId.isEmpty()) {
-                header.invoke(rb, "X-YouTube-Client-Name", clientId);
+                h.mHeader.invoke(rb, "X-YouTube-Client-Name", clientId);
             }
             if (clientVersion != null && !clientVersion.isEmpty()) {
-                header.invoke(rb, "X-YouTube-Client-Version", clientVersion);
+                h.mHeader.invoke(rb, "X-YouTube-Client-Version", clientVersion);
             }
             if (visitorData != null && !visitorData.isEmpty()) {
-                header.invoke(rb, "X-Goog-Visitor-Id", visitorData);
+                h.mHeader.invoke(rb, "X-Goog-Visitor-Id", visitorData);
             }
-            reqBuilderCls.getMethod("post", rbCls).invoke(rb, body);
-            Object req = reqBuilderCls.getMethod("build").invoke(rb);
+            h.mPost.invoke(rb, body);
+            Object req = h.mBuild.invoke(rb);
 
-            Object call = client.getClass().getMethod("newCall", Class.forName("okhttp3.Request")).invoke(client, req);
-            Object resp = call.getClass().getMethod("execute").invoke(call);
+            Object call = h.mNewCall.invoke(client, req);
+            Object resp = h.mExecute.invoke(call);
             try {
-                int code = (Integer) resp.getClass().getMethod("code").invoke(resp);
+                int code = (Integer) h.mCode.invoke(resp);
                 if (code / 100 != 2) {
                     Log.i(TAG, "okHttp POST HTTP " + code + " url=" + url);
                     return "";
                 }
-                Object respBody = resp.getClass().getMethod("body").invoke(resp);
+                Object respBody = h.mBody.invoke(resp);
                 if (respBody == null) return "";
-                Object str = respBody.getClass().getMethod("string").invoke(respBody);
+                Object str = h.mBodyString.invoke(respBody);
                 return str instanceof String ? (String) str : "";
             } finally {
                 try {
-                    resp.getClass().getMethod("close").invoke(resp);
+                    h.mClose.invoke(resp);
                 } catch (Throwable ignored) {
                 }
             }
@@ -2567,7 +2650,11 @@ public final class YouTubePlayer {
         if (!expectedUrl.equals(feedUrl(holder))) return false;
         if (feedPlayer(holder) != null) return false;
         View view = feedView(holder);
-        return view == null || view.isAttachedToWindow();
+        if (view != null) {
+            if (!view.isAttachedToWindow()) return false;
+            if (isScreenOffOrLocked(view.getContext())) return false;
+        }
+        return true;
     }
 
     private static String feedUrl(Object holder) {
@@ -2724,9 +2811,33 @@ public final class YouTubePlayer {
         return !IN_FLIGHT.containsKey(cacheKey);
     }
 
+    static boolean isPrefetchAllowed(boolean powerSave, boolean screenOffOrLocked, boolean metered) {
+        return !powerSave && !screenOffOrLocked && !metered;
+    }
+
+    private static boolean isPrefetchAllowed(Context ctx) {
+        if (ctx == null) return false;
+        boolean powerSave = false;
+        boolean metered = false;
+        try {
+            if (Build.VERSION.SDK_INT >= 21) {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && pm.isPowerSaveMode()) powerSave = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && cm.isActiveNetworkMetered()) metered = true;
+        } catch (Throwable ignored) {
+        }
+        return isPrefetchAllowed(powerSave, isScreenOffOrLocked(ctx), metered);
+    }
+
     private static void maybePrefetchNextVisibleYouTube(Context ctx, String[] ytIds, int activeIdx) {
         if (!MorpheSettings.youtubeExoPlayer() || !MorpheSettings.youtubeFeedAutoplay()) return;
         Context useCtx = ctx != null ? ctx : ModernUi.getContext();
+        if (!isPrefetchAllowed(useCtx)) return;
         int maxH = useCtx != null ? MorpheSettings.youtubeMaxHeight(useCtx) : 720;
         String candidateId = pickPrefetchVideoId(ytIds, activeIdx, maxH);
         if (candidateId == null) return;

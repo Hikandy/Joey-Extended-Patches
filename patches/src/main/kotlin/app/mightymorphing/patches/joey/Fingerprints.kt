@@ -1162,6 +1162,27 @@ object BaseActivityWindowFocusFingerprint : Fingerprint(
     parameters = listOf("Z"),
 )
 
+object BaseActivityPauseFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/BaseActivity;",
+    name = "onPause",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+object BaseActivityStopFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/BaseActivity;",
+    name = "onStop",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+object BaseActivityResumeFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/BaseActivity;",
+    name = "onResume",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
 object ExoPrepareMediaFingerprint : Fingerprint(
     definingClass = "Lab/c;",
     name = "e1",

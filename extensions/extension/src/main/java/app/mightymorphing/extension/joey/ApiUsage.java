@@ -18,6 +18,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,6 +54,10 @@ public final class ApiUsage {
     private static volatile WeakReference<TextView> sBadgeRef;
     private static volatile boolean sRefreshQueued;
     private static volatile Boolean sEnabled;
+    private static volatile Class<?> sHeadersClass;
+    private static volatile Method sHeadersGetMethod;
+    private static volatile Class<?> sHolderClass;
+    private static volatile Field sHolderItemViewField;
 
     private ApiUsage() {
     }
@@ -221,7 +226,12 @@ public final class ApiUsage {
             if (holder instanceof View) {
                 itemView = (View) holder;
             } else {
-                Object field = holder.getClass().getField("itemView").get(holder);
+                Class<?> cls = holder.getClass();
+                if (sHolderClass != cls) {
+                    sHolderItemViewField = cls.getField("itemView");
+                    sHolderClass = cls;
+                }
+                Object field = sHolderItemViewField.get(holder);
                 if (!(field instanceof View)) return;
                 itemView = (View) field;
             }
@@ -387,7 +397,13 @@ public final class ApiUsage {
     private static String header(Object headers, String name) {
         try {
             if (headers == null) return null;
-            Method get = headers.getClass().getMethod("get", String.class);
+            Class<?> cls = headers.getClass();
+            Method get = sHeadersGetMethod;
+            if (sHeadersClass != cls || get == null) {
+                get = cls.getMethod("get", String.class);
+                sHeadersGetMethod = get;
+                sHeadersClass = cls;
+            }
             Object value = get.invoke(headers, name);
             return value == null ? null : String.valueOf(value);
         } catch (Throwable ignored) {

@@ -255,23 +255,23 @@ val batteryEfficiencyPatch = bytecodePatch(
             """,
         )
 
-        // Pause/release active feed ExoPlayer instances immediately on HomeActivity pause/stop or screen lock,
-        // and defer any late async playback starts while HomeActivity is backgrounded or screen-off.
-        HomeActivityPauseFingerprint.method.insertAt(
+        // Pause/release active feed ExoPlayer instances immediately on feed Activity pause/stop or screen lock,
+        // and defer any late async playback starts while the feed Activity is backgrounded or screen-off.
+        BaseActivityPauseFingerprint.method.insertAt(
             0,
             """
             invoke-static {p0}, $CLEANUP->onHomePaused(Landroid/app/Activity;)V
             """,
         )
 
-        HomeActivityStopFingerprint.method.insertAt(
+        BaseActivityStopFingerprint.method.insertAt(
             0,
             """
             invoke-static {p0}, $CLEANUP->onHomeStopped(Landroid/app/Activity;)V
             """,
         )
 
-        HomeActivityResumeFingerprint.method.insertAt(
+        BaseActivityResumeFingerprint.method.insertAt(
             0,
             """
             invoke-static {p0}, $CLEANUP->onHomeResumed(Landroid/app/Activity;)V

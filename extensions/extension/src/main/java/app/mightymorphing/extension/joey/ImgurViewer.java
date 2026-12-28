@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -398,36 +399,84 @@ public final class ImgurViewer {
         }
     }
 
+    private static volatile OkHttpHandles sOkHttpHandles;
+
+    private static final class OkHttpHandles {
+        final ClassLoader loader;
+        final Constructor<?> cReqBuilder;
+        final Method mUrl;
+        final Method mHeader;
+        final Method mBuild;
+        final Method mNewCall;
+        final Method mExecute;
+        final Method mCode;
+        final Method mBody;
+        final Method mBodyString;
+        final Method mClose;
+
+        OkHttpHandles(ClassLoader cl, Class<?> clientClass) throws Exception {
+            this.loader = cl;
+            Class<?> reqBuilderClass = Class.forName("okhttp3.Request$Builder", true, cl);
+            Class<?> reqClass = Class.forName("okhttp3.Request", true, cl);
+            Class<?> callClass = Class.forName("okhttp3.Call", true, cl);
+            Class<?> respClass = Class.forName("okhttp3.Response", true, cl);
+            Class<?> respBodyClass = Class.forName("okhttp3.ResponseBody", true, cl);
+
+            this.cReqBuilder = reqBuilderClass.getConstructor();
+            this.mUrl = reqBuilderClass.getMethod("url", String.class);
+            this.mHeader = reqBuilderClass.getMethod("header", String.class, String.class);
+            this.mBuild = reqBuilderClass.getMethod("build");
+            this.mNewCall = clientClass.getMethod("newCall", reqClass);
+            this.mExecute = callClass.getMethod("execute");
+            this.mCode = respClass.getMethod("code");
+            this.mBody = respClass.getMethod("body");
+            this.mBodyString = respBodyClass.getMethod("string");
+            this.mClose = respClass.getMethod("close");
+        }
+    }
+
+    private static OkHttpHandles okHttpHandles(Object client) throws Exception {
+        ClassLoader cl = client.getClass().getClassLoader();
+        OkHttpHandles h = sOkHttpHandles;
+        if (h != null && h.loader == cl) return h;
+        synchronized (ImgurViewer.class) {
+            h = sOkHttpHandles;
+            if (h != null && h.loader == cl) return h;
+            h = new OkHttpHandles(cl, client.getClass());
+            sOkHttpHandles = h;
+            return h;
+        }
+    }
+
     private static String httpGetOkHttp(String url, String authHeader) {
         Object client = getOkHttpClient();
         if (client == null) return null;
+        OkHttpHandles h = null;
         Object resp = null;
         try {
-            ClassLoader cl = client.getClass().getClassLoader();
-            Class<?> reqBuilderClass = Class.forName("okhttp3.Request$Builder", true, cl);
-            Object rb = reqBuilderClass.getConstructor().newInstance();
-            reqBuilderClass.getMethod("url", String.class).invoke(rb, url);
-            Method headerMethod = reqBuilderClass.getMethod("header", String.class, String.class);
-            headerMethod.invoke(rb, "User-Agent", USER_AGENT);
-            headerMethod.invoke(rb, "Accept", "application/json");
+            h = okHttpHandles(client);
+            Object rb = h.cReqBuilder.newInstance();
+            h.mUrl.invoke(rb, url);
+            h.mHeader.invoke(rb, "User-Agent", USER_AGENT);
+            h.mHeader.invoke(rb, "Accept", "application/json");
             if (authHeader != null) {
-                headerMethod.invoke(rb, "Authorization", authHeader);
+                h.mHeader.invoke(rb, "Authorization", authHeader);
             }
-            Object req = reqBuilderClass.getMethod("build").invoke(rb);
-            Object call = client.getClass().getMethod("newCall", req.getClass()).invoke(client, req);
-            resp = call.getClass().getMethod("execute").invoke(call);
-            int code = (Integer) resp.getClass().getMethod("code").invoke(resp);
+            Object req = h.mBuild.invoke(rb);
+            Object call = h.mNewCall.invoke(client, req);
+            resp = h.mExecute.invoke(call);
+            int code = (Integer) h.mCode.invoke(resp);
             if (code != 200) return null;
-            Object body = resp.getClass().getMethod("body").invoke(resp);
+            Object body = h.mBody.invoke(resp);
             if (body == null) return null;
-            Object str = body.getClass().getMethod("string").invoke(body);
+            Object str = h.mBodyString.invoke(body);
             return str instanceof String ? (String) str : null;
         } catch (Throwable ignored) {
             return null;
         } finally {
-            if (resp != null) {
+            if (resp != null && h != null) {
                 try {
-                    resp.getClass().getMethod("close").invoke(resp);
+                    h.mClose.invoke(resp);
                 } catch (Throwable ignored) {
                 }
             }

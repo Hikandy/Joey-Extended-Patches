@@ -293,10 +293,9 @@ public final class AlbumChrome {
             float scale = (Float) sSsivGetScale.invoke(view);
             float min = (Float) sSsivGetMinScale.invoke(view);
             if (min > 0f && scale > min * 1.02f) {
-                RectF remaining = new RectF();
-                sSsivGetPanRemaining.invoke(view, remaining);
-                if (dx > 0) return remaining.left > 1.5f;
-                if (dx < 0) return remaining.right > 1.5f;
+                sSsivGetPanRemaining.invoke(view, SCRATCH_PAN);
+                if (dx > 0) return SCRATCH_PAN.left > 1.5f;
+                if (dx < 0) return SCRATCH_PAN.right > 1.5f;
                 return true;
             }
             return false;
@@ -320,13 +319,16 @@ public final class AlbumChrome {
         }
     }
 
+    private static final RectF SCRATCH_PAN = new RectF();
+    private static final int[] SCRATCH_LOC = new int[2];
+
     private static boolean hitsView(View view, MotionEvent event) {
         if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() < 0.5f) return false;
-        int[] at = new int[2];
-        view.getLocationOnScreen(at);
+        view.getLocationOnScreen(SCRATCH_LOC);
         float x = event.getRawX();
         float y = event.getRawY();
-        return x >= at[0] && x < at[0] + view.getWidth() && y >= at[1] && y < at[1] + view.getHeight();
+        return x >= SCRATCH_LOC[0] && x < SCRATCH_LOC[0] + view.getWidth()
+                && y >= SCRATCH_LOC[1] && y < SCRATCH_LOC[1] + view.getHeight();
     }
 
     private static void openGrid(Activity activity) {

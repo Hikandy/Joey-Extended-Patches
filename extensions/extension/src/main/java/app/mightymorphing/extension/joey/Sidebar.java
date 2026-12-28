@@ -199,7 +199,13 @@ public final class Sidebar {
     /** Joey's bind entry for every left-drawer row. */
     public static void schedule(Object holder) {
         try {
-            View item = (View) holder.getClass().getField("itemView").get(holder);
+            Class<?> cls = holder.getClass();
+            Field f = sHolderItemView;
+            if (f == null || f.getDeclaringClass() != cls) {
+                f = cls.getField("itemView");
+                sHolderItemView = f;
+            }
+            View item = (View) f.get(holder);
             if (item == null || !ModernUi.isModernUiEnabled(item.getContext())) return;
             // Colour only. It never lays out, so it is safe while the list is moving.
             // Without it a row bound mid-scroll shows Joey's lighter surface until idle.
@@ -239,7 +245,54 @@ public final class Sidebar {
     }
 
     private static final int WAITING = 0x4d4d5753;
-    private static Method sScrollState;
+    private static volatile Method sScrollState;
+    private static volatile Field sHolderItemView;
+    private static volatile Method sGetAdapter;
+    private static volatile Method sGetChildAdapterPosition;
+    private static volatile Method sGetItemCount;
+    private static volatile Method sGetItemViewType;
+
+    private static Object adapterOf(View list) throws Exception {
+        Class<?> cls = list.getClass();
+        Method m = sGetAdapter;
+        if (m == null || m.getDeclaringClass() != cls) {
+            m = cls.getMethod("getAdapter");
+            sGetAdapter = m;
+        }
+        return m.invoke(list);
+    }
+
+    private static int adapterPos(View list, View item) throws Exception {
+        Class<?> cls = list.getClass();
+        Method m = sGetChildAdapterPosition;
+        if (m == null || m.getDeclaringClass() != cls) {
+            m = cls.getMethod("getChildAdapterPosition", View.class);
+            sGetChildAdapterPosition = m;
+        }
+        Object pos = m.invoke(list, item);
+        return pos instanceof Integer ? (Integer) pos : -1;
+    }
+
+    private static int adapterItemCount(Object adapter) throws Exception {
+        Class<?> cls = adapter.getClass();
+        Method m = sGetItemCount;
+        if (m == null || m.getDeclaringClass() != cls) {
+            m = cls.getMethod("getItemCount");
+            sGetItemCount = m;
+        }
+        Object count = m.invoke(adapter);
+        return count instanceof Integer ? (Integer) count : -1;
+    }
+
+    private static Object adapterItemViewType(Object adapter, int pos) throws Exception {
+        Class<?> cls = adapter.getClass();
+        Method m = sGetItemViewType;
+        if (m == null || m.getDeclaringClass() != cls) {
+            m = cls.getMethod("getItemViewType", int.class);
+            sGetItemViewType = m;
+        }
+        return m.invoke(adapter, pos);
+    }
 
     private static int scrollState(View list) {
         try {
@@ -343,7 +396,6 @@ public final class Sidebar {
 
         if (find(item, "drawer_top") != null || id(item, "drawer_top") == item.getId()) {
             paintAccount(item, palette);
-            diagnoseDrawer(item);
             return;
         }
 
@@ -356,67 +408,6 @@ public final class Sidebar {
         paintRow(item, palette);
     }
 
-    private static int sDiagRuns;
-
-    /**
-     * Temporary diagnostic for the gap under the header when the banner is hidden.
-     * Logs (tag MorpheDrawer) the first rows of the drawer list and the views around it,
-     * three times per process: now, after 700ms and after 2000ms.
-     */
-    private static void diagnoseDrawer(View item) {
-        if (sDiagRuns >= 3) return;
-        sDiagRuns++;
-        long[] delays = {0L, 700L, 2000L};
-        final int run = sDiagRuns;
-        item.postDelayed(() -> {
-            try {
-                dumpDrawer(item, run);
-            } catch (Throwable t) {
-                Log.w("MorpheDrawer", "dump", t);
-            }
-        }, delays[run - 1]);
-    }
-
-    private static void dumpDrawer(View item, int run) throws Exception {
-        float d = item.getResources().getDisplayMetrics().density;
-        View list = drawerList(item);
-        Log.w("MorpheDrawer", "run " + run + " density " + d + " banner "
-                + SeasonalBanner.showsPicture(item.getContext()) + " list "
-                + (list == null ? "null" : list.getClass().getName() + " h=" + list.getHeight()
-                + " padTop=" + list.getPaddingTop() + " top=" + list.getTop()
-                + " clip=" + (list instanceof ViewGroup && ((ViewGroup) list).getClipToPadding())));
-        if (!(list instanceof ViewGroup)) return;
-        ViewGroup group = (ViewGroup) list;
-        Object adapter = list.getClass().getMethod("getAdapter").invoke(list);
-        java.lang.reflect.Method type = adapter == null ? null
-                : adapter.getClass().getMethod("getItemViewType", int.class);
-        Log.w("MorpheDrawer", "children " + group.getChildCount() + " adapterItems "
-                + (adapter == null ? -1 : adapter.getClass().getMethod("getItemCount").invoke(adapter)));
-        int n = Math.min(8, group.getChildCount());
-        for (int i = 0; i < n; i++) {
-            View c = group.getChildAt(i);
-            Object pos = list.getClass().getMethod("getChildAdapterPosition", View.class).invoke(list, c);
-            Object vt = (type != null && pos instanceof Integer && (Integer) pos >= 0)
-                    ? type.invoke(adapter, (Integer) pos) : null;
-            ViewGroup.LayoutParams lp = c.getLayoutParams();
-            Log.w("MorpheDrawer", "row " + i + " pos=" + pos + " type=" + vt + " "
-                    + c.getClass().getSimpleName() + " top=" + c.getTop() + " h=" + c.getHeight()
-                    + " dp=" + Math.round(c.getHeight() / d) + " lp.h=" + (lp == null ? "?" : lp.height)
-                    + " vis=" + c.getVisibility() + " minH=" + c.getMinimumHeight()
-                    + " kids=" + (c instanceof ViewGroup ? ((ViewGroup) c).getChildCount() : 0));
-        }
-        View parent = (View) list.getParent();
-        if (parent instanceof ViewGroup) {
-            ViewGroup pg = (ViewGroup) parent;
-            for (int i = 0; i < pg.getChildCount(); i++) {
-                View s = pg.getChildAt(i);
-                Log.w("MorpheDrawer", "sibling " + i + " " + s.getClass().getName() + " top=" + s.getTop()
-                        + " h=" + s.getHeight() + " dp=" + Math.round(s.getHeight() / d)
-                        + " vis=" + s.getVisibility() + " isList=" + (s == list));
-            }
-        }
-    }
-
     /**
      * Joey ends the drawer list with a tall blank row. Classic scrolls the banner away
      * into that room, so Modern leaves it alone instead of collapsing it with the hairlines.
@@ -425,11 +416,11 @@ public final class Sidebar {
         try {
             View list = drawerList(item);
             if (list == null) return false;
-            Object pos = list.getClass().getMethod("getChildAdapterPosition", View.class).invoke(list, item);
-            Object adapter = list.getClass().getMethod("getAdapter").invoke(list);
-            if (adapter == null || !(pos instanceof Integer)) return false;
-            Object count = adapter.getClass().getMethod("getItemCount").invoke(adapter);
-            return count instanceof Integer && (Integer) pos >= 0 && (Integer) pos == (Integer) count - 1;
+            int pos = adapterPos(list, item);
+            Object adapter = adapterOf(list);
+            if (adapter == null || pos < 0) return false;
+            int count = adapterItemCount(adapter);
+            return count >= 0 && pos == count - 1;
         } catch (Throwable t) {
             return false;
         }
@@ -440,15 +431,13 @@ public final class Sidebar {
         try {
             View list = drawerList(item);
             if (list == null) return false;
-            Object pos = list.getClass().getMethod("getChildAdapterPosition", View.class).invoke(list, item);
-            Object adapter = list.getClass().getMethod("getAdapter").invoke(list);
-            if (adapter == null || !(pos instanceof Integer) || (Integer) pos < 0) return false;
-            int p = (Integer) pos;
-            int count = (Integer) adapter.getClass().getMethod("getItemCount").invoke(adapter);
+            int p = adapterPos(list, item);
+            Object adapter = adapterOf(list);
+            if (adapter == null || p < 0) return false;
+            int count = adapterItemCount(adapter);
             if (p + 1 >= count - 1) return false;
-            java.lang.reflect.Method type = adapter.getClass().getMethod("getItemViewType", int.class);
-            Object mine = type.invoke(adapter, p);
-            Object next = type.invoke(adapter, p + 1);
+            Object mine = adapterItemViewType(adapter, p);
+            Object next = adapterItemViewType(adapter, p + 1);
             if (mine == null || mine.equals(next)) return false;
             return true;
         } catch (Throwable t) {

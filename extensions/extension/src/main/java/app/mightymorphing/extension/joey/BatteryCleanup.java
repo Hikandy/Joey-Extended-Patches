@@ -27,10 +27,13 @@ import java.util.WeakHashMap;
 public final class BatteryCleanup {
     private static final Object LOCK = new Object();
     private static final Object HOME_LOCK = new Object();
-    private static final String HOME_ACTIVITY_CLASS = "o.o.joey.Activities.HomeActivity";
     private static final WeakHashMap<Activity, Boolean> PAUSED_HOMES = new WeakHashMap<>();
 
     private static volatile Field constraintsBatteryNotLowField;
+    private static volatile Class<?> sExoFieldsClass;
+    private static volatile Field sExoViewI;
+    private static volatile Field sExoViewN;
+    private static volatile Field sExoPlayerJ;
 
     private BatteryCleanup() {
     }
@@ -77,27 +80,27 @@ public final class BatteryCleanup {
         }
     }
 
-    /** Called at the start of HomeActivity.onPause(). */
+    /** Called at the start of BaseActivity.onPause(). */
     public static void onHomePaused(Activity activity) {
-        if (activity == null) return;
+        if (!isHomeActivity(activity)) return;
         synchronized (HOME_LOCK) {
             PAUSED_HOMES.put(activity, Boolean.TRUE);
         }
         pauseFeedVideos(activity);
     }
 
-    /** Called at the start of HomeActivity.onStop(). */
+    /** Called at the start of BaseActivity.onStop(). */
     public static void onHomeStopped(Activity activity) {
-        if (activity == null) return;
+        if (!isHomeActivity(activity)) return;
         synchronized (HOME_LOCK) {
             PAUSED_HOMES.put(activity, Boolean.TRUE);
         }
         pauseFeedVideos(activity);
     }
 
-    /** Called at the start of HomeActivity.onResume(). */
+    /** Called at the start of BaseActivity.onResume(). */
     public static void onHomeResumed(Activity activity) {
-        if (activity == null) return;
+        if (!isHomeActivity(activity)) return;
         synchronized (HOME_LOCK) {
             PAUSED_HOMES.remove(activity);
         }
@@ -196,8 +199,36 @@ public final class BatteryCleanup {
         }
     }
 
+    private static void ensureExoFields(Class<?> cls) {
+        if (sExoFieldsClass == cls) return;
+        synchronized (BatteryCleanup.class) {
+            if (sExoFieldsClass == cls) return;
+            sExoViewI = findDeclaredField(cls, "i");
+            sExoViewN = findDeclaredField(cls, "N");
+            sExoPlayerJ = findDeclaredField(cls, "j");
+            sExoFieldsClass = cls;
+        }
+    }
+
+    private static Field findDeclaredField(Class<?> cls, String name) {
+        try {
+            Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static boolean hasLivePlayer(Object exoHelper) {
-        return readFieldOptional(exoHelper.getClass(), exoHelper, "j") != null;
+        if (exoHelper == null) return false;
+        try {
+            ensureExoFields(exoHelper.getClass());
+            Field f = sExoPlayerJ;
+            return f != null && f.get(exoHelper) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean isHolderOwnedBy(Object holder, Activity target) {
@@ -238,13 +269,16 @@ public final class BatteryCleanup {
 
     private static Activity ownerActivityOfExoHelper(Object helper) {
         if (helper == null) return null;
-        Class<?> cls = helper.getClass();
-        Object view = readFieldOptional(cls, helper, "i");
-        if (!(view instanceof View)) {
-            view = readFieldOptional(cls, helper, "N");
-        }
-        if (view instanceof View) {
-            return unwrapActivity(((View) view).getContext());
+        try {
+            ensureExoFields(helper.getClass());
+            Object view = sExoViewI != null ? sExoViewI.get(helper) : null;
+            if (!(view instanceof View)) {
+                view = sExoViewN != null ? sExoViewN.get(helper) : null;
+            }
+            if (view instanceof View) {
+                return unwrapActivity(((View) view).getContext());
+            }
+        } catch (Throwable ignored) {
         }
         return null;
     }
@@ -257,8 +291,17 @@ public final class BatteryCleanup {
         return null;
     }
 
+    static boolean isFeedActivityName(String className) {
+        if (className == null) return false;
+        return "o.o.joey.Activities.HomeActivity".equals(className)
+                || "o.o.joey.Activities.SubredditActivity".equals(className)
+                || "o.o.joey.Activities.SearchActivity".equals(className)
+                || "o.o.joey.Activities.UserProfileActivity".equals(className)
+                || "o.o.joey.Activities.MultiredditActivity".equals(className);
+    }
+
     private static boolean isHomeActivity(Activity activity) {
-        return activity != null && HOME_ACTIVITY_CLASS.equals(activity.getClass().getName());
+        return activity != null && isFeedActivityName(activity.getClass().getName());
     }
 
     private static boolean isHomePaused(Activity activity) {

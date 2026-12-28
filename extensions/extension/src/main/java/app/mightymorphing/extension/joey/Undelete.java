@@ -31,6 +31,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -58,7 +59,18 @@ public final class Undelete {
     private static final int SLOW = 5;
     private static final int BUSY = 6;
 
-    private static final Map<String, Entry> ENTRIES = new HashMap<>();
+    private static final int MAX_ENTRIES = 128;
+    private static final Map<String, Entry> ENTRIES = new LinkedHashMap<String, Entry>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Undelete.Entry> eldest) {
+            return size() > MAX_ENTRIES && eldest.getValue().state != LOADING;
+        }
+    };
+    private static final Map<Class<?>, Method> JSON_METHODS = new HashMap<>();
+    private static volatile Class<?> sNodeClass;
+    private static volatile Method sNodeGet;
+    private static volatile Method sNodeIsNull;
+    private static volatile Method sNodeAsText;
     /** Bounded idle-reaping pool; core threads exit after 30s of inactivity. */
     private static final ExecutorService NET = CommentMedia.idlePool(2);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -539,17 +551,30 @@ public final class Undelete {
     }
 
     private static Object json(Object model) throws Exception {
-        return model.getClass().getMethod("n").invoke(model);
+        Class<?> cls = model.getClass();
+        Method m = JSON_METHODS.get(cls);
+        if (m == null) {
+            m = cls.getMethod("n");
+            JSON_METHODS.put(cls, m);
+        }
+        return m.invoke(model);
     }
 
     private static String text(Object node, String field) {
         try {
             if (node == null) return null;
-            Object value = node.getClass().getMethod("get", String.class).invoke(node, field);
+            Class<?> cls = node.getClass();
+            if (sNodeClass != cls) {
+                sNodeGet = cls.getMethod("get", String.class);
+                sNodeIsNull = cls.getMethod("isNull");
+                sNodeAsText = cls.getMethod("asText");
+                sNodeClass = cls;
+            }
+            Object value = sNodeGet.invoke(node, field);
             if (value == null) return null;
-            Object isNull = value.getClass().getMethod("isNull").invoke(value);
+            Object isNull = sNodeIsNull.invoke(value);
             if (Boolean.TRUE.equals(isNull)) return null;
-            return (String) value.getClass().getMethod("asText").invoke(value);
+            return (String) sNodeAsText.invoke(value);
         } catch (Throwable ignored) {
             return null;
         }

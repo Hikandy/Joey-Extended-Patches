@@ -157,14 +157,14 @@ val youtubePlayerPatch = bytecodePatch(
             ExternalLabel("morphe_yt_feed_dispatched", feedEvent.instructions[afterPlayIdx]),
         )
 
-        HomeActivityResumeFingerprint.method.insertAt(
+        BaseActivityResumeFingerprint.method.insertAt(
             0,
             """
             invoke-static {p0}, $EXTENSION->onHomeResumed(Landroid/app/Activity;)V
             """,
         )
 
-        HomeActivityPauseFingerprint.method.insertAt(
+        BaseActivityPauseFingerprint.method.insertAt(
             0,
             """
             invoke-static {p0}, $EXTENSION->onHomePaused(Landroid/app/Activity;)V
