@@ -54,7 +54,7 @@ private val youtubePlayerManifestPatch = resourcePatch {
 @Suppress("unused")
 val youtubePlayerPatch = bytecodePatch(
     name = "YouTube native player",
-    description = "Plays YouTube links from posts and comments in Joey's native ExoPlayer viewer with optional inline feed autoplay (400 ms settle debounce), hold-to-preview (Media Peek), timestamp auto-seek, configurable quality (default 720p), optional PotHelper PoToken support, and native downloads (with audio) from the viewer and post download icons. Extra settings in Joey Settings - Morphe Settings.",
+    description = "Plays YouTube links from posts and comments in Joey's native ExoPlayer viewer with centered-card feed autoplay (180 ms settle debounce), hold-to-preview (Media Peek), timestamp auto-seek, configurable quality (default 720p), optional PotHelper PoToken support, and native downloads (with audio) from the viewer and post download icons. Extra settings in Joey Settings - Morphe Settings.",
 ) {
     compatibleWith(JOEY)
     dependsOn(youtubePlayerManifestPatch)
@@ -120,11 +120,43 @@ val youtubePlayerPatch = bytecodePatch(
             feedCheckIndex,
             """
             invoke-static {p0}, $EXTENSION->startFeedAutoplay(Ljava/lang/Object;)Z
-            move-result v0
-            if-eqz v0, :morphe_yt_feed_skip
+            move-result v2
+            if-eqz v2, :morphe_yt_feed_skip
             return-void
             """,
             ExternalLabel("morphe_yt_feed_skip", feedPlay.instructions[feedCheckIndex]),
+        )
+
+        val feedEvent = FeedAutoplayEventFingerprint.method
+        val findVhIdx = feedEvent.indexOfReference(
+            "Landroidx/recyclerview/widget/RecyclerView;->findViewHolderForAdapterPosition(I)Landroidx/recyclerview/widget/RecyclerView\$c0;",
+        )
+        val afterPlayIdx = feedEvent.indexOfReference("Lmb/d;->c()Lmb/d;")
+        if (afterPlayIdx <= findVhIdx) {
+            throw PatchException("Lx8/i;->onEvent(Lea/g;) unexpected layout: findVhIdx=$findVhIdx afterPlayIdx=$afterPlayIdx")
+        }
+        feedEvent.insertAt(
+            findVhIdx,
+            """
+            invoke-static {v0, v1}, $EXTENSION->dispatchFeedAutoplay(Landroid/view/ViewGroup;I)Z
+            move-result v2
+            if-nez v2, :morphe_yt_feed_dispatched
+            """,
+            ExternalLabel("morphe_yt_feed_dispatched", feedEvent.instructions[afterPlayIdx]),
+        )
+
+        HomeActivityResumeFingerprint.method.insertAt(
+            0,
+            """
+            invoke-static {p0}, $EXTENSION->onHomeResumed(Landroid/app/Activity;)V
+            """,
+        )
+
+        HomeActivityPauseFingerprint.method.insertAt(
+            0,
+            """
+            invoke-static {p0}, $EXTENSION->onHomePaused(Landroid/app/Activity;)V
+            """,
         )
 
         FeedVideoPauseFingerprint.method.insertAt(

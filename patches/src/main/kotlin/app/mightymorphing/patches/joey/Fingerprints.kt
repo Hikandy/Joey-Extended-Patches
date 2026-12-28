@@ -1032,6 +1032,13 @@ object FeedVideoResetFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
+object FeedAutoplayEventFingerprint : Fingerprint(
+    definingClass = "Lx8/i;",
+    name = "onEvent",
+    returnType = "V",
+    parameters = listOf("Lea/g;"),
+)
+
 object DownloadStartFingerprint : Fingerprint(
     definingClass = "Lo/o/joey/Activities/BaseActivity;",
     name = "x1",

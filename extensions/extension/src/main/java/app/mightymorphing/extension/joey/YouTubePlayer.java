@@ -1,15 +1,21 @@
 package app.mightymorphing.extension.joey;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Base64;
 import android.util.Log;
 import android.util.LruCache;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -52,12 +58,14 @@ public final class YouTubePlayer {
     private static final String VISITOR_ENDPOINT = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
     private static final String SYNTHETIC_PREFIX = "https://morphe-yt.invalid/";
     private static final long STREAM_TTL_MS = 2L * 60 * 60 * 1000L;
-    private static final long FAIL_TTL_MS = 5L * 60_000L;
+    private static final long AGE_RESTRICTED_FAIL_TTL_MS = 5L * 60_000L;
+    private static final long TRANSIENT_FAIL_TTL_MS = 20_000L;
     private static final long VISITOR_TTL_MS = 30L * 60_000L;
     private static final long VR_BOT_COOLDOWN_MS = 10L * 60_000L;
     private static final long BYPASS_TTL_MS = 5_000L;
-    private static final long FEED_DEBOUNCE_MS = 400L;
-    private static final long FEED_CACHED_DEBOUNCE_MS = 80L;
+    private static final long FEED_DEBOUNCE_MS = 180L;
+    private static final long FEED_CACHED_DEBOUNCE_MS = 40L;
+    private static final long FEED_RESUME_DELAY_MS = 150L;
     private static final int PEEK_SUBMISSION_TAG_ID = 0x7f0a04f8;
 
     private static final String CLIENT_ID_ANDROID_VR = "28";
@@ -95,7 +103,7 @@ public final class YouTubePlayer {
     private static final Pattern YT_FALLBACK_ATTR_U = Pattern.compile(
             "[?&]u=([^&#]+)", Pattern.CASE_INSENSITIVE);
 
-    private static final ExecutorService LOADER = CommentMedia.idlePool(2);
+    private static final ExecutorService LOADER = CommentMedia.idlePool(3);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static final LruCache<String, ResolvedStream> STREAM_CACHE = new LruCache<>(32);
@@ -106,6 +114,8 @@ public final class YouTubePlayer {
     private static final ConcurrentHashMap<String, InFlight> IN_FLIGHT = new ConcurrentHashMap<>();
     private static final Map<String, Long> BYPASS_ONCE = new ConcurrentHashMap<>();
     private static final WeakHashMap<Object, FeedPending> FEED_PENDING = new WeakHashMap<>();
+    private static final WeakHashMap<ViewGroup, Boolean> FEED_RECYCLERS = new WeakHashMap<>();
+    private static final WeakHashMap<Activity, Runnable> RESUME_PENDING = new WeakHashMap<>();
 
     private static volatile Field sResolverCallbackField;
     private static volatile Field sResolverCancelledField;
@@ -121,8 +131,23 @@ public final class YouTubePlayer {
     private static volatile Field sFeedPausedField;
     private static volatile Field sFeedPlayerField;
     private static volatile Field sFeedViewField;
+    private static volatile Field sFeedThumbField;
     private static volatile Method sFeedInitMethod;
     private static volatile Method sFeedDeliverMethod;
+    private static volatile Method sRvGetChildVhMethod;
+    private static volatile Method sRvGetLmMethod;
+    private static volatile Method sRvGetAdapterMethod;
+    private static volatile Method sStaggeredSpanCountMethod;
+    private static volatile Method sFeedAutoplayEnabledMethod;
+    private static volatile Method sFeedNetworkAllowedMethod;
+    private static volatile Method sFeedCanAutoplayMethod;
+    private static volatile Method sFeedEnsureMetaMethod;
+    private static volatile Method sFeedIsNativeVideoMethod;
+    private static volatile Method sFeedPlayMethod;
+    private static volatile Method sFeedResetMethod;
+    private static volatile Method sExoGetUriMethod;
+    private static volatile Field sExoPlayerField;
+    private static volatile Field sExoPendingStartField;
     private static volatile String sCachedVisitorData;
     private static volatile long sCachedVisitorExpiresAtMs;
     private static volatile long sVrBotBlockedUntilMs;
@@ -299,8 +324,10 @@ public final class YouTubePlayer {
         }
     }
 
-    private static final class FeedPending {
+    static final class FeedPending {
         int gen;
+        String url;
+        boolean inFlight;
         Runnable pending;
     }
 
@@ -532,6 +559,156 @@ public final class YouTubePlayer {
     }
 
     /**
+     * Hooked in x8.i.onEvent(ea.g) right before Joey's findViewHolderForAdapterPosition call.
+     * Picks the substantially visible playable card closest to the RecyclerView's vertical center
+     * so YouTube and native video posts in the middle of the screen start playing even when a
+     * short non-video post sits completely visible above them.
+     *
+     * Returns true when handled (a playable card was triggered, or called from onHomeResumed
+     * with targetPos == -2). Returns false to let Joey's original ea.g path run (e.g. pausing
+     * offscreen videos via nc.a when no playable card is on screen, or in multi-column mode).
+     */
+    public static boolean dispatchFeedAutoplay(ViewGroup recyclerView, int targetPos) {
+        if (recyclerView == null) return false;
+        try {
+            synchronized (FEED_RECYCLERS) {
+                FEED_RECYCLERS.put(recyclerView, Boolean.TRUE);
+            }
+            if (targetPos == -1) return false;
+            int rvHeight = recyclerView.getHeight();
+            if (rvHeight <= 0 || !recyclerView.isAttachedToWindow()) return false;
+            if (isMultiColumn(recyclerView)) return false;
+            if (!isFeedAutoplayEnabled() || !isNetworkAutoplayAllowed()) return false;
+
+            int count = recyclerView.getChildCount();
+            if (count <= 0) return targetPos == -2;
+
+            int[] tops = new int[count];
+            int[] bottoms = new int[count];
+            int[] mediaCenters = new int[count];
+            boolean[] playable = new boolean[count];
+            Object[] holders = new Object[count];
+
+            for (int i = 0; i < count; i++) {
+                View child = recyclerView.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE) continue;
+                int top = child.getTop();
+                int bottom = child.getBottom();
+                if (bottom <= top) continue;
+
+                tops[i] = top;
+                bottoms[i] = bottom;
+
+                Object vh = rvGetChildViewHolder(recyclerView, child);
+                if (vh == null || !"x8.f0".equals(vh.getClass().getName())) continue;
+                if (!isPlayableFeedHolder(vh)) continue;
+
+                playable[i] = true;
+                holders[i] = vh;
+                mediaCenters[i] = computeMediaCenterY(recyclerView, vh, (top + bottom) / 2);
+            }
+
+            int bestIdx = selectBestFeedCardIndex(tops, bottoms, mediaCenters, playable, rvHeight);
+            if (bestIdx >= 0 && holders[bestIdx] != null) {
+                Object bestHolder = holders[bestIdx];
+                maybeResetStaleFeedYouTubePlayer(bestHolder);
+                invokeFeedPlay(bestHolder);
+                return true;
+            }
+            return targetPos == -2;
+        } catch (Throwable t) {
+            Log.w(TAG, "dispatchFeedAutoplay failed: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    static boolean isFeedCardQualifying(int top, int bottom, int rvHeight) {
+        if (rvHeight <= 0 || bottom <= top) return false;
+        int childH = bottom - top;
+        int visTop = Math.max(0, top);
+        int visBottom = Math.min(rvHeight, bottom);
+        int visH = visBottom - visTop;
+        if (visH <= 0) return false;
+        return visH * 2 >= childH || visH * 100 >= rvHeight * 35;
+    }
+
+    static int selectBestFeedCardIndex(
+            int[] tops,
+            int[] bottoms,
+            int[] mediaCenters,
+            boolean[] playable,
+            int rvHeight
+    ) {
+        if (tops == null || bottoms == null || playable == null || rvHeight <= 0) return -1;
+        int n = Math.min(tops.length, Math.min(bottoms.length, playable.length));
+        int rvCenter = rvHeight / 2;
+        int bestIdx = -1;
+        int bestDist = Integer.MAX_VALUE;
+        for (int i = 0; i < n; i++) {
+            if (!playable[i]) continue;
+            if (!isFeedCardQualifying(tops[i], bottoms[i], rvHeight)) continue;
+            int centerY = (mediaCenters != null && i < mediaCenters.length && mediaCenters[i] > 0)
+                    ? mediaCenters[i]
+                    : (tops[i] + bottoms[i]) / 2;
+            int dist = Math.abs(centerY - rvCenter);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    /**
+     * Hooked at the start of HomeActivity.onResume().
+     * Re-triggers centered-card autoplay after returning from a post or background.
+     */
+    public static void onHomeResumed(Activity activity) {
+        if (activity == null) return;
+        cancelResumePending(activity);
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                synchronized (RESUME_PENDING) {
+                    if (RESUME_PENDING.get(activity) == this) {
+                        RESUME_PENDING.remove(activity);
+                    }
+                }
+                if (activity.isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed()) return;
+                if (isScreenOffOrLocked(activity)) return;
+                ViewGroup rv = findVisibleFeedRecycler(activity);
+                if (rv != null) {
+                    dispatchFeedAutoplay(rv, -2);
+                }
+            }
+        };
+        synchronized (RESUME_PENDING) {
+            RESUME_PENDING.put(activity, task);
+        }
+        MAIN.postDelayed(task, FEED_RESUME_DELAY_MS);
+    }
+
+    /**
+     * Hooked at the start of HomeActivity.onPause().
+     * Cancels any pending resume-autoplay re-trigger.
+     */
+    public static void onHomePaused(Activity activity) {
+        if (activity == null) return;
+        cancelResumePending(activity);
+    }
+
+    private static void cancelResumePending(Activity activity) {
+        Runnable old;
+        synchronized (RESUME_PENDING) {
+            old = RESUME_PENDING.remove(activity);
+        }
+        if (old != null) {
+            MAIN.removeCallbacks(old);
+        }
+    }
+
+    /**
      * Hooked in x8.f0.m() right before x8.f0.F()Z.
      * Debounces YouTube feed autoplay, resolves streams asynchronously, and only initializes
      * Joey's Lab/c ExoPlayer controller after extraction succeeds (silent fallback otherwise).
@@ -543,6 +720,7 @@ public final class YouTubePlayer {
             String url = feedUrl(holder);
             ParsedLink parsed = parseUrl(url);
             if (parsed == null) return false;
+            if (feedPlayer(holder) != null) return true;
 
             View view = feedView(holder);
             Context ctx = view != null ? view.getContext() : ModernUi.getContext();
@@ -560,39 +738,56 @@ public final class YouTubePlayer {
                     fp = new FeedPending();
                     FEED_PENDING.put(holder, fp);
                 }
+                if (url.equals(fp.url) && (fp.inFlight || fp.pending != null)) {
+                    return true;
+                }
                 if (fp.pending != null) {
                     MAIN.removeCallbacks(fp.pending);
                     fp.pending = null;
                 }
+                fp.url = url;
+                fp.inFlight = false;
                 expectedGen = ++fp.gen;
                 task = () -> {
                     synchronized (FEED_PENDING) {
                         FeedPending cur = FEED_PENDING.get(holder);
                         if (cur == null || cur.gen != expectedGen) return;
                         cur.pending = null;
+                        if (!isFeedHolderActive(holder, url, expectedGen)) {
+                            cur.inFlight = false;
+                            return;
+                        }
+                        cur.inFlight = true;
                     }
-                    if (!isFeedHolderActive(holder, url, expectedGen)) return;
                     Context useCtx = ctx != null ? ctx : ModernUi.getContext();
                     Log.i(TAG, "feedAutoplay extract id=" + parsed.videoId + " startMs=" + parsed.startMs);
                     LOADER.execute(() -> {
-                        if (!isFeedHolderActive(holder, url, expectedGen)) return;
-                        ResolvedStream stream = getOrExtract(useCtx, parsed.videoId, maxH);
-                        MAIN.post(() -> {
+                        boolean handedToMain = false;
+                        try {
                             if (!isFeedHolderActive(holder, url, expectedGen)) return;
-                            if (stream == null) {
-                                Log.i(TAG, "feedAutoplay silent fallback id=" + parsed.videoId);
-                                return;
+                            ResolvedStream stream = getOrExtract(useCtx, parsed.videoId, maxH);
+                            handedToMain = MAIN.post(() -> {
+                                clearFeedInFlight(holder, expectedGen);
+                                if (!isFeedHolderActive(holder, url, expectedGen)) return;
+                                if (stream == null) {
+                                    Log.i(TAG, "feedAutoplay silent fallback id=" + parsed.videoId);
+                                    return;
+                                }
+                                try {
+                                    initFeedPlayer(holder);
+                                    String key = syntheticKey(parsed.videoId);
+                                    PLAYBACK_ENTRIES.put(key, new PlaybackEntry(stream, parsed.startMs));
+                                    deliverToFeedHolder(holder, key);
+                                    Log.i(TAG, "feedAutoplay started id=" + parsed.videoId + " h=" + stream.height);
+                                } catch (Throwable t) {
+                                    Log.w(TAG, "feedAutoplay start failed: " + t.getClass().getSimpleName());
+                                }
+                            });
+                        } finally {
+                            if (!handedToMain) {
+                                clearFeedInFlight(holder, expectedGen);
                             }
-                            try {
-                                initFeedPlayer(holder);
-                                String key = syntheticKey(parsed.videoId);
-                                PLAYBACK_ENTRIES.put(key, new PlaybackEntry(stream, parsed.startMs));
-                                deliverToFeedHolder(holder, key);
-                                Log.i(TAG, "feedAutoplay started id=" + parsed.videoId + " h=" + stream.height);
-                            } catch (Throwable t) {
-                                Log.w(TAG, "feedAutoplay start failed: " + t.getClass().getSimpleName());
-                            }
-                        });
+                        }
                     });
                 };
                 fp.pending = task;
@@ -602,6 +797,15 @@ public final class YouTubePlayer {
         } catch (Throwable t) {
             Log.w(TAG, "startFeedAutoplay failed: " + t.getClass().getSimpleName());
             return false;
+        }
+    }
+
+    private static void clearFeedInFlight(Object holder, int expectedGen) {
+        synchronized (FEED_PENDING) {
+            FeedPending cur = FEED_PENDING.get(holder);
+            if (cur != null && cur.gen == expectedGen) {
+                cur.inFlight = false;
+            }
         }
     }
 
@@ -616,6 +820,8 @@ public final class YouTubePlayer {
             FeedPending fp = FEED_PENDING.get(holder);
             if (fp != null) {
                 fp.gen++;
+                fp.inFlight = false;
+                fp.url = null;
                 toRemove = fp.pending;
                 fp.pending = null;
             }
@@ -978,7 +1184,8 @@ public final class YouTubePlayer {
                 FAILED_CACHE.remove(cacheKey);
                 STREAM_CACHE.put(cacheKey, fresh);
             } else {
-                FAILED_CACHE.put(cacheKey, System.currentTimeMillis() + FAIL_TTL_MS);
+                long ttl = isRecentlyAgeRestricted(videoId) ? AGE_RESTRICTED_FAIL_TTL_MS : TRANSIENT_FAIL_TTL_MS;
+                FAILED_CACHE.put(cacheKey, System.currentTimeMillis() + ttl);
             }
             return fresh;
         } finally {
@@ -1027,7 +1234,7 @@ public final class YouTubePlayer {
 
     private static void markAgeRestricted(String videoId) {
         if (videoId == null || videoId.isEmpty()) return;
-        AGE_RESTRICTED_CACHE.put(videoId, System.currentTimeMillis() + FAIL_TTL_MS);
+        AGE_RESTRICTED_CACHE.put(videoId, System.currentTimeMillis() + AGE_RESTRICTED_FAIL_TTL_MS);
     }
 
     static boolean isRecentlyAgeRestricted(String videoId) {
@@ -2227,6 +2434,338 @@ public final class YouTubePlayer {
             sFeedDeliverMethod = m;
         }
         m.invoke(holder, syntheticKey);
+    }
+
+    private static View feedThumbView(Object holder) {
+        try {
+            Field f = sFeedThumbField;
+            if (f == null) {
+                f = holder.getClass().getDeclaredField("i");
+                f.setAccessible(true);
+                sFeedThumbField = f;
+            }
+            Object val = f.get(holder);
+            return val instanceof View ? (View) val : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int computeMediaCenterY(ViewGroup recyclerView, Object holder, int fallbackCenterY) {
+        View media = feedView(holder);
+        if (media == null || media.getVisibility() != View.VISIBLE || media.getHeight() <= 0) {
+            media = feedThumbView(holder);
+        }
+        if (media == null || media.getVisibility() != View.VISIBLE || media.getHeight() <= 0) {
+            return fallbackCenterY;
+        }
+        int topInRv = 0;
+        View cur = media;
+        while (cur != null && cur != recyclerView) {
+            topInRv += cur.getTop();
+            Object parent = cur.getParent();
+            if (!(parent instanceof View)) return fallbackCenterY;
+            cur = (View) parent;
+        }
+        if (cur != recyclerView) return fallbackCenterY;
+        return topInRv + media.getHeight() / 2;
+    }
+
+    private static boolean isPlayableFeedHolder(Object holder) {
+        if (!feedCanAutoplay(holder)) return false;
+        feedEnsureMeta(holder);
+        try {
+            if (MorpheSettings.youtubeExoPlayer() && MorpheSettings.youtubeFeedAutoplay()) {
+                ParsedLink parsed = parseUrl(feedUrl(holder));
+                if (parsed != null && !isRecentlyAgeRestricted(parsed.videoId)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return feedIsNativeVideo(holder);
+    }
+
+    private static void maybeResetStaleFeedYouTubePlayer(Object holder) {
+        Object exo = feedPlayer(holder);
+        if (exo == null) return;
+        Uri uri = exoGetUri(exo);
+        if (uri == null) return;
+        String key = uri.toString();
+        if (!key.startsWith(SYNTHETIC_PREFIX)) return;
+        String videoId = extractVideoId(key);
+        if (videoId == null) return;
+        View view = feedView(holder);
+        Context ctx = view != null ? view.getContext() : ModernUi.getContext();
+        int maxH = ctx != null ? MorpheSettings.youtubeMaxHeight(ctx) : 720;
+        ResolvedStream cached = STREAM_CACHE.get(videoId + "@" + maxH);
+        boolean streamExpired = cached == null || cached.expiresAtMs <= System.currentTimeMillis();
+        boolean wedged = exoPlayer(exo) == null && !exoPendingStart(exo);
+        if (streamExpired || wedged) {
+            Log.i(TAG, "resetting stale feed YouTube holder id=" + videoId + " expired=" + streamExpired + " wedged=" + wedged);
+            resetFeedHolder(holder);
+        }
+    }
+
+    private static boolean isMultiColumn(ViewGroup recyclerView) {
+        try {
+            Method getLm = sRvGetLmMethod;
+            if (getLm == null) {
+                getLm = recyclerView.getClass().getMethod("getLayoutManager");
+                sRvGetLmMethod = getLm;
+            }
+            Object lm = getLm.invoke(recyclerView);
+            if (lm == null || !"androidx.recyclerview.widget.StaggeredGridLayoutManager".equals(lm.getClass().getName())) {
+                return false;
+            }
+            Method spanMethod = sStaggeredSpanCountMethod;
+            if (spanMethod == null) {
+                spanMethod = lm.getClass().getMethod("O");
+                sStaggeredSpanCountMethod = spanMethod;
+            }
+            Object span = spanMethod.invoke(lm);
+            return span instanceof Integer && (Integer) span > 1;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isFeedAutoplayEnabled() {
+        try {
+            Method m = sFeedAutoplayEnabledMethod;
+            if (m == null) {
+                m = Class.forName("ja.s").getMethod("p");
+                sFeedAutoplayEnabledMethod = m;
+            }
+            return Boolean.TRUE.equals(m.invoke(null));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isNetworkAutoplayAllowed() {
+        try {
+            Method m = sFeedNetworkAllowedMethod;
+            if (m == null) {
+                m = Class.forName("x8.f0").getDeclaredMethod("N");
+                m.setAccessible(true);
+                sFeedNetworkAllowedMethod = m;
+            }
+            return Boolean.TRUE.equals(m.invoke(null));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static Object rvGetChildViewHolder(ViewGroup recyclerView, View child) {
+        try {
+            Method m = sRvGetChildVhMethod;
+            if (m == null) {
+                m = recyclerView.getClass().getMethod("getChildViewHolder", View.class);
+                sRvGetChildVhMethod = m;
+            }
+            return m.invoke(recyclerView, child);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object rvGetAdapter(ViewGroup recyclerView) {
+        try {
+            Method m = sRvGetAdapterMethod;
+            if (m == null) {
+                m = recyclerView.getClass().getMethod("getAdapter");
+                sRvGetAdapterMethod = m;
+            }
+            return m.invoke(recyclerView);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean feedCanAutoplay(Object holder) {
+        try {
+            Method m = sFeedCanAutoplayMethod;
+            if (m == null) {
+                m = holder.getClass().getDeclaredMethod("M");
+                m.setAccessible(true);
+                sFeedCanAutoplayMethod = m;
+            }
+            return Boolean.TRUE.equals(m.invoke(holder));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static void feedEnsureMeta(Object holder) {
+        try {
+            Method m = sFeedEnsureMetaMethod;
+            if (m == null) {
+                m = holder.getClass().getDeclaredMethod("D");
+                m.setAccessible(true);
+                sFeedEnsureMetaMethod = m;
+            }
+            m.invoke(holder);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean feedIsNativeVideo(Object holder) {
+        try {
+            Method m = sFeedIsNativeVideoMethod;
+            if (m == null) {
+                m = holder.getClass().getDeclaredMethod("F");
+                m.setAccessible(true);
+                sFeedIsNativeVideoMethod = m;
+            }
+            return Boolean.TRUE.equals(m.invoke(holder));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void invokeFeedPlay(Object holder) {
+        try {
+            Method m = sFeedPlayMethod;
+            if (m == null) {
+                m = holder.getClass().getDeclaredMethod("m");
+                m.setAccessible(true);
+                sFeedPlayMethod = m;
+            }
+            m.invoke(holder);
+        } catch (Throwable t) {
+            Log.w(TAG, "invokeFeedPlay failed: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private static void resetFeedHolder(Object holder) {
+        try {
+            Method m = sFeedResetMethod;
+            if (m == null) {
+                m = holder.getClass().getDeclaredMethod("t");
+                m.setAccessible(true);
+                sFeedResetMethod = m;
+            }
+            m.invoke(holder);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Uri exoGetUri(Object exo) {
+        try {
+            Method m = sExoGetUriMethod;
+            if (m == null) {
+                m = exo.getClass().getDeclaredMethod("S0");
+                m.setAccessible(true);
+                sExoGetUriMethod = m;
+            }
+            Object res = m.invoke(exo);
+            return res instanceof Uri ? (Uri) res : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object exoPlayer(Object exo) {
+        try {
+            Field f = sExoPlayerField;
+            if (f == null) {
+                f = exo.getClass().getDeclaredField("j");
+                f.setAccessible(true);
+                sExoPlayerField = f;
+            }
+            return f.get(exo);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean exoPendingStart(Object exo) {
+        try {
+            Field f = sExoPendingStartField;
+            if (f == null) {
+                f = exo.getClass().getDeclaredField("M");
+                f.setAccessible(true);
+                sExoPendingStartField = f;
+            }
+            return f.getBoolean(exo);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static ViewGroup findVisibleFeedRecycler(Activity activity) {
+        Rect rect = new Rect();
+        synchronized (FEED_RECYCLERS) {
+            for (ViewGroup rv : FEED_RECYCLERS.keySet()) {
+                if (rv == null) continue;
+                if (unwrapActivity(rv.getContext()) != activity) continue;
+                if (isFeedRecyclerOnScreen(rv, rect)) {
+                    return rv;
+                }
+            }
+        }
+        try {
+            if (activity.getWindow() == null) return null;
+            View decor = activity.getWindow().getDecorView();
+            return findFeedRecyclerInTree(decor, rect);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static ViewGroup findFeedRecyclerInTree(View node, Rect rect) {
+        if (!(node instanceof ViewGroup) || !node.isShown()) return null;
+        ViewGroup vg = (ViewGroup) node;
+        if ("androidx.recyclerview.widget.RecyclerView".equals(vg.getClass().getName())) {
+            Object adapter = rvGetAdapter(vg);
+            if (adapter != null && "x8.i".equals(adapter.getClass().getName()) && isFeedRecyclerOnScreen(vg, rect)) {
+                return vg;
+            }
+        }
+        int count = vg.getChildCount();
+        for (int i = 0; i < count; i++) {
+            ViewGroup found = findFeedRecyclerInTree(vg.getChildAt(i), rect);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static boolean isFeedRecyclerOnScreen(ViewGroup rv, Rect rect) {
+        if (!rv.isAttachedToWindow() || !rv.isShown()) return false;
+        int w = rv.getWidth();
+        int h = rv.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        return rv.getGlobalVisibleRect(rect) && rect.width() >= w / 2 && rect.height() > 0;
+    }
+
+    private static Activity unwrapActivity(Context context) {
+        while (context instanceof ContextWrapper) {
+            if (context instanceof Activity) return (Activity) context;
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        return null;
+    }
+
+    private static boolean isScreenOffOrLocked(Context context) {
+        if (context == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 20) {
+                PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isInteractive()) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null && km.isKeyguardLocked()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     // endregion
