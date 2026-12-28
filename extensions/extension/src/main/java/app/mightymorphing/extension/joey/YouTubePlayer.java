@@ -22,6 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Array;
@@ -41,6 +42,8 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -63,9 +66,11 @@ public final class YouTubePlayer {
     private static final long VISITOR_TTL_MS = 30L * 60_000L;
     private static final long VR_BOT_COOLDOWN_MS = 10L * 60_000L;
     private static final long BYPASS_TTL_MS = 5_000L;
-    private static final long FEED_DEBOUNCE_MS = 180L;
-    private static final long FEED_CACHED_DEBOUNCE_MS = 40L;
+    private static final long FEED_DEBOUNCE_MS = 100L;
+    private static final long FEED_CACHED_DEBOUNCE_MS = 30L;
     private static final long FEED_RESUME_DELAY_MS = 150L;
+    private static final long EXO_DISK_CACHE_BYTES = 50L * 1024L * 1024L;
+    private static final int CACHE_DS_FLAG_IGNORE_ERROR = 2;
     private static final int PEEK_SUBMISSION_TAG_ID = 0x7f0a04f8;
 
     private static final String CLIENT_ID_ANDROID_VR = "28";
@@ -116,6 +121,9 @@ public final class YouTubePlayer {
     private static final WeakHashMap<Object, FeedPending> FEED_PENDING = new WeakHashMap<>();
     private static final WeakHashMap<ViewGroup, Boolean> FEED_RECYCLERS = new WeakHashMap<>();
     private static final WeakHashMap<Activity, Runnable> RESUME_PENDING = new WeakHashMap<>();
+    private static final WeakHashMap<Object, String> ERROR_RETRIED = new WeakHashMap<>();
+    private static final AtomicBoolean PREFETCH_BUSY = new AtomicBoolean(false);
+    private static final Object EXO_CACHE_LOCK = new Object();
 
     private static volatile Field sResolverCallbackField;
     private static volatile Field sResolverCancelledField;
@@ -148,6 +156,13 @@ public final class YouTubePlayer {
     private static volatile Method sExoGetUriMethod;
     private static volatile Field sExoPlayerField;
     private static volatile Field sExoPendingStartField;
+    private static volatile Field sExoViewField;
+    private static volatile Field sExoRootViewField;
+    private static volatile Method sExoPrepareMethod;
+    private static volatile Field sDataSpecUriField;
+    private static volatile Object sExoSimpleCache;
+    private static volatile boolean sExoCacheInitFailed;
+    private static volatile Object sYtOkHttpClient;
     private static volatile String sCachedVisitorData;
     private static volatile long sCachedVisitorExpiresAtMs;
     private static volatile long sVrBotBlockedUntilMs;
@@ -588,6 +603,7 @@ public final class YouTubePlayer {
             int[] mediaCenters = new int[count];
             boolean[] playable = new boolean[count];
             Object[] holders = new Object[count];
+            String[] ytIds = new String[count];
 
             for (int i = 0; i < count; i++) {
                 View child = recyclerView.getChildAt(i);
@@ -601,11 +617,17 @@ public final class YouTubePlayer {
 
                 Object vh = rvGetChildViewHolder(recyclerView, child);
                 if (vh == null || !"x8.f0".equals(vh.getClass().getName())) continue;
-                if (!isPlayableFeedHolder(vh)) continue;
-
-                playable[i] = true;
-                holders[i] = vh;
-                mediaCenters[i] = computeMediaCenterY(recyclerView, vh, (top + bottom) / 2);
+                String ytId = feedPlayableYouTubeId(vh);
+                if (ytId != null) {
+                    ytIds[i] = ytId;
+                    playable[i] = true;
+                    holders[i] = vh;
+                    mediaCenters[i] = computeMediaCenterY(recyclerView, vh, (top + bottom) / 2);
+                } else if (isPlayableFeedHolder(vh)) {
+                    playable[i] = true;
+                    holders[i] = vh;
+                    mediaCenters[i] = computeMediaCenterY(recyclerView, vh, (top + bottom) / 2);
+                }
             }
 
             int bestIdx = selectBestFeedCardIndex(tops, bottoms, mediaCenters, playable, rvHeight);
@@ -613,6 +635,7 @@ public final class YouTubePlayer {
                 Object bestHolder = holders[bestIdx];
                 maybeResetStaleFeedYouTubePlayer(bestHolder);
                 invokeFeedPlay(bestHolder);
+                maybePrefetchNextVisibleYouTube(recyclerView.getContext(), ytIds, bestIdx);
                 return true;
             }
             return targetPos == -2;
@@ -843,12 +866,21 @@ public final class YouTubePlayer {
         if (!key.startsWith(SYNTHETIC_PREFIX)) return null;
         PlaybackEntry entry = PLAYBACK_ENTRIES.get(key);
         if (entry == null) return null;
+        String videoId = extractVideoId(key);
+        if (videoId != null) {
+            synchronized (ERROR_RETRIED) {
+                String prevId = ERROR_RETRIED.get(controller);
+                if (prevId != null && !prevId.equals(videoId)) {
+                    ERROR_RETRIED.remove(controller);
+                }
+            }
+        }
         try {
             if (entry.startMs > 0L && !entry.seekApplied) {
                 entry.seekApplied = true;
                 applyInitialSeek(controller, entry.startMs);
             }
-            Object dsFactory = createDataSourceFactory(entry.userAgent);
+            Object httpDsFactory = createDataSourceFactory(entry.userAgent);
             Class<?> mediaItemCls = Class.forName("com.google.android.exoplayer2.MediaItem");
             Method fromUri = mediaItemCls.getMethod("e", Uri.class);
             Class<?> dsFactoryIface = Class.forName("com.google.android.exoplayer2.upstream.DataSource$Factory");
@@ -856,10 +888,13 @@ public final class YouTubePlayer {
             if (entry.isHls) {
                 Object mediaItem = fromUri.invoke(null, Uri.parse(entry.videoUrl));
                 Class<?> hlsFactoryCls = Class.forName("com.google.android.exoplayer2.source.hls.HlsMediaSource$Factory");
-                Object hlsFactory = hlsFactoryCls.getConstructor(dsFactoryIface).newInstance(dsFactory);
+                Object hlsFactory = hlsFactoryCls.getConstructor(dsFactoryIface).newInstance(httpDsFactory);
                 Log.i(TAG, "buildMediaSource HlsMediaSource startMs=" + entry.startMs);
                 return hlsFactoryCls.getMethod("e", mediaItemCls).invoke(hlsFactory, mediaItem);
             }
+
+            Context ctx = controllerContext(controller);
+            Object mediaDsFactory = wrapWithDiskCache(ctx, httpDsFactory, videoId, entry);
 
             if (entry.hasDashRanges()) {
                 try {
@@ -868,7 +903,7 @@ public final class YouTubePlayer {
                             + Base64.encodeToString(mpd.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
                     Class<?> chunkFactoryCls = Class.forName("com.google.android.exoplayer2.source.dash.DefaultDashChunkSource$Factory");
                     Class<?> chunkFactoryIface = Class.forName("com.google.android.exoplayer2.source.dash.DashChunkSource$Factory");
-                    Object chunkFactory = chunkFactoryCls.getConstructor(dsFactoryIface).newInstance(dsFactory);
+                    Object chunkFactory = chunkFactoryCls.getConstructor(dsFactoryIface).newInstance(mediaDsFactory);
 
                     Class<?> dataSchemeCls = Class.forName("com.google.android.exoplayer2.upstream.DataSchemeDataSource");
                     Constructor<?> dataSchemeCtor = dataSchemeCls.getConstructor();
@@ -898,7 +933,7 @@ public final class YouTubePlayer {
             }
 
             Class<?> progFactoryCls = Class.forName("com.google.android.exoplayer2.source.ProgressiveMediaSource$Factory");
-            Object progFactory = progFactoryCls.getConstructor(dsFactoryIface).newInstance(dsFactory);
+            Object progFactory = progFactoryCls.getConstructor(dsFactoryIface).newInstance(mediaDsFactory);
             Method createProgressive = progFactoryCls.getMethod("f", mediaItemCls);
 
             Object videoSource = createProgressive.invoke(progFactory, fromUri.invoke(null, Uri.parse(entry.videoUrl)));
@@ -919,6 +954,80 @@ public final class YouTubePlayer {
             Log.w(TAG, "buildMediaSource failed", t);
             return null;
         }
+    }
+
+    /**
+     * Hooked at the start of ab.c.c0(PlaybackException).
+     * Because primary ANDROID_VR skips the throwaway HTTP probe for faster start, this provides
+     * an automatic single retry using probed fallback clients if ExoPlayer hits a source/403 error.
+     */
+    public static boolean onPlaybackError(Object controller, Throwable error) {
+        if (controller == null || error == null) return false;
+        try {
+            Uri uri = exoGetUri(controller);
+            if (uri == null) return false;
+            String key = uri.toString();
+            if (!key.startsWith(SYNTHETIC_PREFIX)) return false;
+            String videoId = extractVideoId(key);
+            if (videoId == null) return false;
+            if (isDecoderException(error)) return false;
+
+            synchronized (ERROR_RETRIED) {
+                if (videoId.equals(ERROR_RETRIED.get(controller))) {
+                    return false;
+                }
+                ERROR_RETRIED.put(controller, videoId);
+            }
+
+            PlaybackEntry prev = PLAYBACK_ENTRIES.get(key);
+            long startMs = prev != null ? prev.startMs : 0L;
+            Context ctx = controllerContext(controller);
+            int maxH = ctx != null ? MorpheSettings.youtubeMaxHeight(ctx) : 720;
+            Log.i(TAG, "onPlaybackError recovering id=" + videoId + " err=" + error.getClass().getSimpleName());
+
+            LOADER.execute(() -> {
+                evictCachedStream(videoId, maxH);
+                ResolvedStream fresh = extractStream(ctx, videoId, maxH, true);
+                if (fresh != null) {
+                    STREAM_CACHE.put(videoId + "@" + maxH, fresh);
+                }
+                MAIN.post(() -> {
+                    Uri current = exoGetUri(controller);
+                    if (current == null || !key.equals(current.toString())) return;
+                    View view = controllerView(controller);
+                    if (view != null && !view.isAttachedToWindow()) return;
+                    if (fresh != null) {
+                        PLAYBACK_ENTRIES.put(key, new PlaybackEntry(fresh, startMs));
+                        invokeExoPrepare(controller, uri);
+                        Log.i(TAG, "onPlaybackError retried id=" + videoId + " h=" + fresh.height);
+                    } else {
+                        Activity act = unwrapActivity(ctx);
+                        if (act != null && !act.isFinishing()
+                                && "o.o.joey.Activities.PhotoViewer".equals(act.getClass().getName())) {
+                            fallbackToJoey(act, canonicalUrl(new ParsedLink(videoId, startMs)), act);
+                        }
+                    }
+                });
+            });
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "onPlaybackError failed: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    static boolean isDecoderException(Throwable error) {
+        Throwable cur = error;
+        for (int i = 0; cur != null && i < 8; i++) {
+            String name = cur.getClass().getName();
+            if (name.contains("Decoder") || name.contains("MediaCodec")) {
+                return true;
+            }
+            Throwable next = cur.getCause();
+            if (next == cur) break;
+            cur = next;
+        }
+        return false;
     }
 
     // endregion
@@ -1179,7 +1288,9 @@ public final class YouTubePlayer {
                 return null;
             }
 
-            fresh = extractStream(context, videoId, maxHeight);
+            // Warm SimpleCache off the main thread so buildMediaSource hits an initialized index.
+            getOrCreateExoCache(context);
+            fresh = extractStream(context, videoId, maxHeight, false);
             if (fresh != null) {
                 FAILED_CACHE.remove(cacheKey);
                 STREAM_CACHE.put(cacheKey, fresh);
@@ -1331,12 +1442,16 @@ public final class YouTubePlayer {
     }
 
     static ResolvedStream extractStream(Context context, String videoId, int maxHeight) {
+        return extractStream(context, videoId, maxHeight, false);
+    }
+
+    static ResolvedStream extractStream(Context context, String videoId, int maxHeight, boolean skipVr) {
         String visitorData = null;
         ResolvedStream bestPartial = null;
         long now = System.currentTimeMillis();
 
-        // 1. Primary: ANDROID_VR without PoT (skip temporarily if bot-gated on this IP)
-        if (now >= sVrBotBlockedUntilMs) {
+        // 1. Primary: ANDROID_VR without PoT (skip throwaway probe for fast start; onPlaybackError handles 403 retry)
+        if (!skipVr && now >= sVrBotBlockedUntilMs) {
             try {
                 JSONObject vrResp = postPlayer(videoId, clientAndroidVr(), UA_ANDROID_VR,
                         CLIENT_ID_ANDROID_VR, CLIENT_VER_ANDROID_VR, null, null);
@@ -1360,16 +1475,18 @@ public final class YouTubePlayer {
                         Log.i(TAG, "ANDROID_VR bot-gated (LOGIN_REQUIRED) for " + videoId + "; cooling down");
                     } else {
                         ResolvedStream stream = selectBestStream(vrResp, maxHeight, UA_ANDROID_VR);
-                        if (stream != null && streamStartOk(stream)) {
-                            Log.i(TAG, "selected ANDROID_VR stream id=" + videoId + " h=" + stream.height);
+                        if (stream != null) {
+                            Log.i(TAG, "selected ANDROID_VR stream (fast) id=" + videoId + " h=" + stream.height);
                             return stream;
                         }
-                        Log.i(TAG, "ANDROID_VR unusable id=" + videoId + " status=" + status + " stream=" + (stream != null));
+                        Log.i(TAG, "ANDROID_VR unusable id=" + videoId + " status=" + status + " stream=false");
                     }
                 }
             } catch (Throwable t) {
                 Log.i(TAG, "ANDROID_VR failed: " + t.getClass().getSimpleName());
             }
+        } else if (skipVr) {
+            Log.i(TAG, "ANDROID_VR skipped (error recovery) id=" + videoId);
         } else {
             Log.i(TAG, "ANDROID_VR skipped (cooldown active) id=" + videoId);
         }
@@ -1883,6 +2000,73 @@ public final class YouTubePlayer {
         sCachedVisitorExpiresAtMs = System.currentTimeMillis() + VISITOR_TTL_MS;
     }
 
+    private static String postJsonViaOkHttp(
+            String url,
+            byte[] payload,
+            String userAgent,
+            String clientId,
+            String clientVersion,
+            String visitorData,
+            int timeoutMs
+    ) {
+        try {
+            Object client = sYtOkHttpClient;
+            if (client == null) {
+                Object base = Class.forName("zd.r1").getMethod("k").invoke(null);
+                if (base == null) return null;
+                Object builder = base.getClass().getMethod("newBuilder").invoke(base);
+                Method ct = builder.getClass().getMethod("connectTimeout", long.class, TimeUnit.class);
+                Method rt = builder.getClass().getMethod("readTimeout", long.class, TimeUnit.class);
+                ct.invoke(builder, (long) timeoutMs, TimeUnit.MILLISECONDS);
+                rt.invoke(builder, (long) timeoutMs, TimeUnit.MILLISECONDS);
+                client = builder.getClass().getMethod("build").invoke(builder);
+                sYtOkHttpClient = client;
+            }
+            Class<?> mtCls = Class.forName("okhttp3.MediaType");
+            Object mt = mtCls.getMethod("parse", String.class).invoke(null, "application/json; charset=utf-8");
+            Class<?> rbCls = Class.forName("okhttp3.RequestBody");
+            Object body = rbCls.getMethod("create", mtCls, byte[].class).invoke(null, mt, payload);
+            Class<?> reqBuilderCls = Class.forName("okhttp3.Request$Builder");
+            Object rb = reqBuilderCls.getConstructor().newInstance();
+            Method header = reqBuilderCls.getMethod("header", String.class, String.class);
+            reqBuilderCls.getMethod("url", String.class).invoke(rb, url);
+            header.invoke(rb, "User-Agent", userAgent);
+            header.invoke(rb, "Origin", "https://www.youtube.com");
+            if (clientId != null && !clientId.isEmpty()) {
+                header.invoke(rb, "X-YouTube-Client-Name", clientId);
+            }
+            if (clientVersion != null && !clientVersion.isEmpty()) {
+                header.invoke(rb, "X-YouTube-Client-Version", clientVersion);
+            }
+            if (visitorData != null && !visitorData.isEmpty()) {
+                header.invoke(rb, "X-Goog-Visitor-Id", visitorData);
+            }
+            reqBuilderCls.getMethod("post", rbCls).invoke(rb, body);
+            Object req = reqBuilderCls.getMethod("build").invoke(rb);
+
+            Object call = client.getClass().getMethod("newCall", Class.forName("okhttp3.Request")).invoke(client, req);
+            Object resp = call.getClass().getMethod("execute").invoke(call);
+            try {
+                int code = (Integer) resp.getClass().getMethod("code").invoke(resp);
+                if (code / 100 != 2) {
+                    Log.i(TAG, "okHttp POST HTTP " + code + " url=" + url);
+                    return "";
+                }
+                Object respBody = resp.getClass().getMethod("body").invoke(resp);
+                if (respBody == null) return "";
+                Object str = respBody.getClass().getMethod("string").invoke(respBody);
+                return str instanceof String ? (String) str : "";
+            } finally {
+                try {
+                    resp.getClass().getMethod("close").invoke(resp);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static String getOrFetchVisitorData(String existing) {
         if (existing != null && !existing.isEmpty()) {
             cacheVisitorData(existing);
@@ -1892,6 +2076,27 @@ public final class YouTubePlayer {
         String cached = sCachedVisitorData;
         if (cached != null && !cached.isEmpty() && now < sCachedVisitorExpiresAtMs) {
             return cached;
+        }
+        try {
+            JSONObject body = new JSONObject()
+                    .put("context", new JSONObject().put("client", clientAndroid()));
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            String okResp = postJsonViaOkHttp(VISITOR_ENDPOINT, payload, UA_ANDROID,
+                    CLIENT_ID_ANDROID, CLIENT_VER_ANDROID, null, 6_000);
+            if (okResp != null) {
+                if (okResp.isEmpty()) return null;
+                JSONObject resp = new JSONObject(okResp);
+                JSONObject rc = resp.optJSONObject("responseContext");
+                String vd = rc != null ? rc.optString("visitorData", "") : "";
+                if (!vd.isEmpty()) {
+                    cacheVisitorData(vd);
+                    Log.i(TAG, "fetched fresh visitorData (okhttp) len=" + vd.length());
+                    return vd;
+                }
+                return null;
+            }
+        } catch (Throwable t) {
+            Log.i(TAG, "visitor_id okhttp failed: " + t.getClass().getSimpleName());
         }
         HttpURLConnection conn = null;
         try {
@@ -1962,6 +2167,14 @@ public final class YouTubePlayer {
             body.put("serviceIntegrityDimensions", new JSONObject().put("poToken", poToken));
         }
 
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+        String okResp = postJsonViaOkHttp(PLAYER_ENDPOINT, payload, userAgent,
+                clientId, clientVersion, visitorData, 8_000);
+        if (okResp != null) {
+            if (okResp.isEmpty()) return null;
+            return new JSONObject(okResp);
+        }
+
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(PLAYER_ENDPOINT).openConnection();
@@ -1981,7 +2194,6 @@ public final class YouTubePlayer {
             if (visitorData != null && !visitorData.isEmpty()) {
                 conn.setRequestProperty("X-Goog-Visitor-Id", visitorData);
             }
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(payload);
             }
@@ -2469,6 +2681,214 @@ public final class YouTubePlayer {
         }
         if (cur != recyclerView) return fallbackCenterY;
         return topInRv + media.getHeight() / 2;
+    }
+
+    private static String feedPlayableYouTubeId(Object holder) {
+        if (!feedCanAutoplay(holder)) return null;
+        feedEnsureMeta(holder);
+        try {
+            if (MorpheSettings.youtubeExoPlayer() && MorpheSettings.youtubeFeedAutoplay()) {
+                ParsedLink parsed = parseUrl(feedUrl(holder));
+                if (parsed != null && !isRecentlyAgeRestricted(parsed.videoId)) {
+                    return parsed.videoId;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static String pickPrefetchVideoId(String[] ytIds, int activeIdx, int maxHeight) {
+        if (ytIds == null || ytIds.length == 0) return null;
+        String activeId = (activeIdx >= 0 && activeIdx < ytIds.length) ? ytIds[activeIdx] : null;
+        long now = System.currentTimeMillis();
+        for (int i = Math.max(0, activeIdx + 1); i < ytIds.length; i++) {
+            String id = ytIds[i];
+            if (isPrefetchEligible(id, activeId, maxHeight, now)) return id;
+        }
+        for (int i = Math.min(ytIds.length - 1, activeIdx - 1); i >= 0; i--) {
+            String id = ytIds[i];
+            if (isPrefetchEligible(id, activeId, maxHeight, now)) return id;
+        }
+        return null;
+    }
+
+    private static boolean isPrefetchEligible(String id, String activeId, int maxHeight, long now) {
+        if (id == null || id.isEmpty() || id.equals(activeId)) return false;
+        String cacheKey = id + "@" + maxHeight;
+        ResolvedStream cached = STREAM_CACHE.get(cacheKey);
+        if (cached != null && cached.expiresAtMs > now) return false;
+        Long failedUntil = FAILED_CACHE.get(cacheKey);
+        if (failedUntil != null && failedUntil > now) return false;
+        if (isRecentlyAgeRestricted(id)) return false;
+        return !IN_FLIGHT.containsKey(cacheKey);
+    }
+
+    private static void maybePrefetchNextVisibleYouTube(Context ctx, String[] ytIds, int activeIdx) {
+        if (!MorpheSettings.youtubeExoPlayer() || !MorpheSettings.youtubeFeedAutoplay()) return;
+        Context useCtx = ctx != null ? ctx : ModernUi.getContext();
+        int maxH = useCtx != null ? MorpheSettings.youtubeMaxHeight(useCtx) : 720;
+        String candidateId = pickPrefetchVideoId(ytIds, activeIdx, maxH);
+        if (candidateId == null) return;
+        if (!PREFETCH_BUSY.compareAndSet(false, true)) return;
+        LOADER.execute(() -> {
+            try {
+                Log.i(TAG, "feedPrefetch metadata id=" + candidateId);
+                getOrExtract(useCtx, candidateId, maxH);
+            } catch (Throwable ignored) {
+            } finally {
+                PREFETCH_BUSY.set(false);
+            }
+        });
+    }
+
+    static String buildDiskCacheKey(String videoId, PlaybackEntry entry, String requestUri) {
+        if (videoId != null && entry != null && requestUri != null) {
+            if (requestUri.equals(entry.videoUrl) && entry.videoItag != null && !entry.videoItag.isEmpty()) {
+                return "yt:" + videoId + ":v:" + entry.videoItag;
+            }
+            if (entry.audioUrl != null && requestUri.equals(entry.audioUrl)
+                    && entry.audioItag != null && !entry.audioItag.isEmpty()) {
+                return "yt:" + videoId + ":a:" + entry.audioItag;
+            }
+        }
+        return requestUri != null ? requestUri : "";
+    }
+
+    private static Object getOrCreateExoCache(Context context) {
+        Object existing = sExoSimpleCache;
+        if (existing != null) return existing;
+        if (sExoCacheInitFailed || context == null) return null;
+        synchronized (EXO_CACHE_LOCK) {
+            if (sExoSimpleCache != null) return sExoSimpleCache;
+            if (sExoCacheInitFailed) return null;
+            try {
+                Context appCtx = context.getApplicationContext();
+                if (appCtx == null) appCtx = context;
+                File dir = new File(appCtx.getCacheDir(), "morphe_yt_exo");
+                Class<?> evictorCls = Class.forName(
+                        "com.google.android.exoplayer2.upstream.cache.LeastRecentlyUsedCacheEvictor");
+                Class<?> evictorIface = Class.forName(
+                        "com.google.android.exoplayer2.upstream.cache.CacheEvictor");
+                Object evictor = evictorCls.getConstructor(long.class).newInstance(EXO_DISK_CACHE_BYTES);
+                Class<?> cacheCls = Class.forName(
+                        "com.google.android.exoplayer2.upstream.cache.SimpleCache");
+                Object cache = cacheCls.getConstructor(File.class, evictorIface).newInstance(dir, evictor);
+                sExoSimpleCache = cache;
+                Log.i(TAG, "SimpleCache initialized dir=" + dir.getAbsolutePath());
+                return cache;
+            } catch (Throwable t) {
+                sExoCacheInitFailed = true;
+                Log.w(TAG, "SimpleCache init failed: " + t.getClass().getSimpleName());
+                return null;
+            }
+        }
+    }
+
+    private static Object wrapWithDiskCache(Context context, Object upstreamFactory, String videoId, PlaybackEntry entry) {
+        if (entry == null || entry.isHls) return upstreamFactory;
+        Object cache = getOrCreateExoCache(context);
+        if (cache == null) return upstreamFactory;
+        try {
+            Class<?> factoryCls = Class.forName(
+                    "com.google.android.exoplayer2.upstream.cache.CacheDataSource$Factory");
+            Object factory = factoryCls.getConstructor().newInstance();
+            Field cacheField = factoryCls.getDeclaredField("a");
+            cacheField.setAccessible(true);
+            cacheField.set(factory, cache);
+            Field upstreamField = factoryCls.getDeclaredField("f");
+            upstreamField.setAccessible(true);
+            upstreamField.set(factory, upstreamFactory);
+            Field flagsField = factoryCls.getDeclaredField("i");
+            flagsField.setAccessible(true);
+            flagsField.setInt(factory, CACHE_DS_FLAG_IGNORE_ERROR);
+
+            Class<?> keyFactoryIface = Class.forName(
+                    "com.google.android.exoplayer2.upstream.cache.CacheKeyFactory");
+            Object keyFactory = Proxy.newProxyInstance(
+                    keyFactoryIface.getClassLoader(),
+                    new Class<?>[]{keyFactoryIface},
+                    (proxy, method, args) -> {
+                        if ("a".equals(method.getName()) && args != null && args.length == 1 && args[0] != null) {
+                            Uri u = readDataSpecUri(args[0]);
+                            return buildDiskCacheKey(videoId, entry, u != null ? u.toString() : "");
+                        }
+                        if ("toString".equals(method.getName())) return "MorpheYtCacheKeyFactory";
+                        if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                        if ("equals".equals(method.getName())) return proxy == (args != null && args.length > 0 ? args[0] : null);
+                        return "";
+                    }
+            );
+            Field keyField = factoryCls.getDeclaredField("d");
+            keyField.setAccessible(true);
+            keyField.set(factory, keyFactory);
+            return factory;
+        } catch (Throwable t) {
+            Log.w(TAG, "wrapWithDiskCache failed: " + t.getClass().getSimpleName());
+            return upstreamFactory;
+        }
+    }
+
+    private static Uri readDataSpecUri(Object dataSpec) {
+        try {
+            Field f = sDataSpecUriField;
+            if (f == null) {
+                f = dataSpec.getClass().getDeclaredField("a");
+                f.setAccessible(true);
+                sDataSpecUriField = f;
+            }
+            Object val = f.get(dataSpec);
+            return val instanceof Uri ? (Uri) val : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static View controllerView(Object controller) {
+        if (controller == null) return null;
+        try {
+            Field f = sExoViewField;
+            if (f == null) {
+                f = controller.getClass().getDeclaredField("i");
+                f.setAccessible(true);
+                sExoViewField = f;
+            }
+            Object val = f.get(controller);
+            if (val instanceof View) return (View) val;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Field f = sExoRootViewField;
+            if (f == null) {
+                f = controller.getClass().getDeclaredField("N");
+                f.setAccessible(true);
+                sExoRootViewField = f;
+            }
+            Object val = f.get(controller);
+            if (val instanceof View) return (View) val;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static Context controllerContext(Object controller) {
+        View v = controllerView(controller);
+        if (v != null && v.getContext() != null) return v.getContext();
+        return ModernUi.getContext();
+    }
+
+    private static void invokeExoPrepare(Object controller, Uri uri) {
+        try {
+            Method m = sExoPrepareMethod;
+            if (m == null) {
+                m = controller.getClass().getDeclaredMethod("e1", boolean.class, Uri.class, boolean.class);
+                m.setAccessible(true);
+                sExoPrepareMethod = m;
+            }
+            m.invoke(controller, Boolean.FALSE, uri, Boolean.TRUE);
+        } catch (Throwable t) {
+            Log.w(TAG, "invokeExoPrepare failed: " + t.getClass().getSimpleName());
+        }
     }
 
     private static boolean isPlayableFeedHolder(Object holder) {

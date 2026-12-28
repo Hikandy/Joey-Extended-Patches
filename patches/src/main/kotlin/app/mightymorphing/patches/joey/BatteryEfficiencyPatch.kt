@@ -243,8 +243,8 @@ val batteryEfficiencyPatch = bytecodePatch(
             invoke-direct {v1, v0, v2}, Lcom/google/android/exoplayer2/upstream/DefaultAllocator;-><init>(ZI)V
             const/16 v2, 0x1388
             const/16 v3, 0x3a98
-            const/16 v4, 0x5dc
-            const/16 v5, 0x9c4
+            const/16 v4, 0x1f4
+            const/16 v5, 0x7d0
             const/4 v6, -0x1
             const/4 v7, 0x0
             const/4 v8, 0x0

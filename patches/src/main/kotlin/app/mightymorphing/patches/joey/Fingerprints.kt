@@ -1011,6 +1011,13 @@ object ExoBuildMediaSourceFingerprint : Fingerprint(
     parameters = listOf("Landroid/net/Uri;", "Ljava/lang/String;"),
 )
 
+object ExoPlayerErrorFingerprint : Fingerprint(
+    definingClass = "Lab/c;",
+    name = "c0",
+    returnType = "V",
+    parameters = listOf("Lcom/google/android/exoplayer2/PlaybackException;"),
+)
+
 object FeedVideoPlayFingerprint : Fingerprint(
     definingClass = "Lx8/f0;",
     name = "m",
