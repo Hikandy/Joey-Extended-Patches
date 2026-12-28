@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.8.14",
+  "version": "1.8.15",
   "patches": [
     {
       "name": "Arctic Shift restore",
@@ -292,7 +292,7 @@
     },
     {
       "name": "Media and tweaks",
-      "description": "Your own download names and folder, full screen media, an album viewer with thumbnails, grid and captions, swiping albums closed, and smooth swipe-to-dismiss on photos. Also turns off Joey's first-run tips, opens the keyboard automatically for homepage and comment search, and adds subreddit suffix filters with filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
+      "description": "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, and smooth swipe-to-dismiss on photos. Also turns off Joey's first-run tips, opens the keyboard automatically for homepage and comment search, and adds subreddit suffix filters with filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
       "default": true,
       "category": null,
       "compatiblePackages": [

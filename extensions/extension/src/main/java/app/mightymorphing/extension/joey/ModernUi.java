@@ -66,6 +66,8 @@ public final class ModernUi {
     public static final String KEY_ALBUM_SWIPE = "album_swipe_close";
     public static final String KEY_FULLSCREEN_MEDIA = "fullscreen_media";
     public static final String KEY_ALBUM_VIEWER = "album_viewer";
+    public static final String KEY_HORIZONTAL_ALBUM = "horizontal_album";
+    public static final String KEY_SUPER_ZOOM = "super_zoom";
     public static final String KEY_CLASSIC_DOWNLOADS = "classic_download_button";
     public static final String KEY_HIDE_CONTROLS_ON_OPEN = "hide_controls_on_open";
     public static final String KEY_HIDE_ICON = "hide_subreddit_icon";
@@ -1104,6 +1106,24 @@ public final class ModernUi {
         getPrefs(context).edit().putBoolean(KEY_ALBUM_VIEWER, enabled).apply();
     }
 
+    /** Horizontal swiping between album items, with vertical swipe-to-dismiss. */
+    public static boolean horizontalAlbum(Context context) {
+        return context != null && getPrefs(context).getBoolean(KEY_HORIZONTAL_ALBUM, true);
+    }
+
+    public static void setHorizontalAlbum(Context context, boolean enabled) {
+        getPrefs(context).edit().putBoolean(KEY_HORIZONTAL_ALBUM, enabled).apply();
+    }
+
+    /** Telephoto/Sync-style deep tiled zoom and full-sharpness tiles on photos. */
+    public static boolean superZoom(Context context) {
+        return context != null && getPrefs(context).getBoolean(KEY_SUPER_ZOOM, true);
+    }
+
+    public static void setSuperZoom(Context context, boolean enabled) {
+        getPrefs(context).edit().putBoolean(KEY_SUPER_ZOOM, enabled).apply();
+    }
+
     /** Classic only: the download button beside Joey's save star. Modern uses Post buttons & menu. */
     public static boolean classicDownloads(Context context) {
         return context != null && getPrefs(context).getBoolean(KEY_CLASSIC_DOWNLOADS, true);
@@ -1490,6 +1510,7 @@ public final class ModernUi {
         ViewerDock.attach(activity);
         applyImmersiveFullscreen(activity);
         if (fullscreenMedia(activity)) hideAlbumPageLine(activity);
+        AlbumChrome.configureHorizontalPager(activity);
         AlbumChrome.showOnOpen(activity);
         AlbumChrome.attach(activity);
     }

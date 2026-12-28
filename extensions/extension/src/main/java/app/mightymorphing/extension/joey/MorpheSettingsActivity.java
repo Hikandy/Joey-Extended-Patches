@@ -211,10 +211,18 @@ public final class MorpheSettingsActivity extends Activity {
                     "Counter, captions and a thumbnail strip",
                     ModernUi.albumViewer(activity),
                     (btn, checked) -> ModernUi.setAlbumViewer(activity, checked)));
+            media.addView(toggleRow(activity, "Horizontal albums",
+                    "Swipe sideways between items, swipe up or down to close",
+                    ModernUi.horizontalAlbum(activity),
+                    (btn, checked) -> ModernUi.setHorizontalAlbum(activity, checked)));
             media.addView(toggleRow(activity, "Swipe albums closed",
-                    "Swipe diagonally to leave an album",
+                    "Swipe up/down (or diagonally in vertical mode) to close",
                     ModernUi.albumSwipe(activity),
                     (btn, checked) -> ModernUi.setAlbumSwipe(activity, checked)));
+            media.addView(toggleRow(activity, "Super zoom",
+                    "Deep tiled zoom (20x+) and full-sharpness tiles on photos",
+                    ModernUi.superZoom(activity),
+                    (btn, checked) -> ModernUi.setSuperZoom(activity, checked)));
             column.addView(media);
         }
         if (MorpheSettings.modernUiControls()) {

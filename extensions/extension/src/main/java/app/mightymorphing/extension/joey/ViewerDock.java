@@ -836,7 +836,7 @@ public final class ViewerDock {
                 sheet = albumSheet();
                 blocked = sheet == null || zoomed(activity.getWindow().getDecorView());
                 Dock dock = dock();
-                if (dock != null && dock.onChrome(event)) blocked = true;
+                if ((dock != null && dock.onChrome(event)) || AlbumChrome.onChrome(activity, event)) blocked = true;
                 if (glide != null) {
                     ValueAnimator running = glide;
                     glide = null;
@@ -863,9 +863,15 @@ public final class ViewerDock {
                     float ax = Math.abs(dx);
                     float ay = Math.abs(dy);
                     if (Math.max(ax, ay) < slop) return false;
-                    // The start decides the gesture. Mostly up or down is paging and can never
-                    // close; only a clearly diagonal or sideways start can.
-                    if (ax < ay * 0.75f) {
+                    // The start decides the gesture. Horizontal albums reserve sideways drags for
+                    // paging and close on a vertical drag; vertical albums do the reverse.
+                    boolean horizontal = ModernUi.horizontalAlbum(activity);
+                    if (horizontal) {
+                        if (ay < ax * 1.15f) {
+                            blocked = true;
+                            return false;
+                        }
+                    } else if (ax < ay * 0.75f) {
                         blocked = true;
                         return false;
                     }

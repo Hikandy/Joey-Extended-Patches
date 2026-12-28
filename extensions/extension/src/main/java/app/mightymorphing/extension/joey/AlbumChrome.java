@@ -6,6 +6,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -14,6 +15,7 @@ import android.text.method.LinkMovementMethod;
 import android.util.TypedValue;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -42,6 +44,11 @@ import java.util.Locale;
 public final class AlbumChrome {
     private static final int TAG = 0x4d4f0046;
     private static final int CELL = 0x4d4f0047;
+    private static final int HORIZONTAL_TAG = 0x4d4f004a;
+    private static volatile Class<?> sSsivClass;
+    private static Method sSsivGetScale;
+    private static Method sSsivGetMinScale;
+    private static Method sSsivGetPanRemaining;
     private static final String[] JOEY_EXTRAS = {
             "album_photo_counter", "album_photo_description", "album_desc_collapse", "album_desc_expand"};
 
@@ -115,6 +122,202 @@ public final class AlbumChrome {
 
         State(Activity activity) {
             this.activity = activity;
+        }
+    }
+
+    /**
+     * Switches BaseAlbumActivity's VerticalViewPager instance into standard horizontal paging.
+     * Opt-in per view via HORIZONTAL_TAG so GallaryActivity and QAActivity remain vertical.
+     */
+    public static void configureHorizontalPager(Activity activity) {
+        if (activity == null) return;
+        try {
+            View pager = find(activity.getWindow().getDecorView(), "viewPager");
+            if (pager == null) return;
+            if (!ModernUi.horizontalAlbum(activity)) {
+                pager.setTag(HORIZONTAL_TAG, null);
+                return;
+            }
+            pager.setTag(HORIZONTAL_TAG, Boolean.TRUE);
+            Class<?> vpClass = pager.getClass();
+            Class<?> basePager = vpClass.getSuperclass();
+            while (basePager != null && !basePager.getName().endsWith(".ViewPager")) {
+                basePager = basePager.getSuperclass();
+            }
+
+            // Clear VerticalViewPager's axis-swapping PageTransformer.
+            for (Method m : vpClass.getMethods()) {
+                if ("setPageTransformer".equals(m.getName())) {
+                    Class<?>[] params = m.getParameterTypes();
+                    if (params.length == 2 && params[0] == boolean.class) {
+                        m.invoke(pager, false, null);
+                        break;
+                    }
+                }
+            }
+
+            // Add a clean horizontal gap between pages.
+            try {
+                vpClass.getMethod("setPageMargin", int.class).invoke(pager, dp(activity, 12));
+            } catch (Throwable ignored) {
+            }
+
+            // Detach VerticalViewPager's vertical-only reverse-drag listener (U0) so dragging
+            // back never fires a synthetic ACTION_DOWN.
+            try {
+                Object verticalListener = field(vpClass, "U0").get(pager);
+                if (verticalListener != null && basePager != null) {
+                    for (Method m : basePager.getMethods()) {
+                        String name = m.getName();
+                        if (!"removeOnPageChangeListener".equals(name) && !"N".equals(name)) continue;
+                        Class<?>[] params = m.getParameterTypes();
+                        if (params.length == 1 && params[0].isAssignableFrom(verticalListener.getClass())) {
+                            m.invoke(pager, verticalListener);
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // Restore standard horizontal ViewPager fling thresholds (VerticalViewPager lowers them).
+            if (basePager != null) {
+                float density = activity.getResources().getDisplayMetrics().density;
+                try {
+                    field(basePager, "K").setInt(pager, Math.round(400f * density));
+                } catch (Throwable ignored) {
+                }
+                try {
+                    field(basePager, "M").setInt(pager, Math.round(25f * density));
+                } catch (Throwable ignored) {
+                }
+            }
+
+            // Reset any residual transform left on already-attached page views.
+            if (pager instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) pager;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View child = group.getChildAt(i);
+                    child.setTranslationX(0f);
+                    child.setTranslationY(0f);
+                    child.setScaleX(1f);
+                    child.setScaleY(1f);
+                    child.setAlpha(1f);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Hooked by VerticalViewPager.c0 and VerticalViewPager.g. */
+    public static boolean isHorizontal(View pager) {
+        return pager != null && Boolean.TRUE.equals(pager.getTag(HORIZONTAL_TAG));
+    }
+
+    /**
+     * Horizontal ViewPager.canScroll replacement with SubsamplingScaleImageView edge handoff:
+     * zoomed images pan horizontally until reaching their edge, then hand off paging cleanly.
+     */
+    public static boolean canScrollHorizontal(View pager, View v, boolean checkV, int dx, int x, int y) {
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            int scrollX = v.getScrollX();
+            int scrollY = v.getScrollY();
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                int cx = x + scrollX;
+                int cy = y + scrollY;
+                if (cx >= child.getLeft() && cx < child.getRight()
+                        && cy >= child.getTop() && cy < child.getBottom()
+                        && canScrollHorizontal(pager, child, true, dx, cx - child.getLeft(), cy - child.getTop())) {
+                    return true;
+                }
+            }
+        }
+        if (!checkV) return false;
+        if (v.getClass().getName().endsWith("SubsamplingScaleImageView")) {
+            return ssivCanScrollHorizontal(v, dx);
+        }
+        return v.canScrollHorizontally(-dx);
+    }
+
+    private static boolean ssivCanScrollHorizontal(View view, int dx) {
+        try {
+            Class<?> type = view.getClass();
+            if (sSsivClass != type) {
+                synchronized (AlbumChrome.class) {
+                    if (sSsivClass != type) {
+                        Method getScale = type.getMethod("getScale");
+                        Method getMinScale = type.getMethod("getMinScale");
+                        Method getPanRemaining = type.getMethod("getPanRemaining", RectF.class);
+                        sSsivGetScale = getScale;
+                        sSsivGetMinScale = getMinScale;
+                        sSsivGetPanRemaining = getPanRemaining;
+                        sSsivClass = type;
+                    }
+                }
+            }
+            float scale = (Float) sSsivGetScale.invoke(view);
+            float min = (Float) sSsivGetMinScale.invoke(view);
+            if (min > 0f && scale > min * 1.02f) {
+                RectF remaining = new RectF();
+                sSsivGetPanRemaining.invoke(view, remaining);
+                if (dx > 0) return remaining.left > 1.5f;
+                if (dx < 0) return remaining.right > 1.5f;
+                return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Returns true when a raw touch falls on visible AlbumChrome UI or toolbar. */
+    public static boolean onChrome(Activity activity, MotionEvent event) {
+        if (activity == null || event == null) return false;
+        try {
+            State s = state(activity);
+            if (s == null || !s.shown) return false;
+            return hitsView(s.scroller, event)
+                    || hitsView(s.caption, event)
+                    || hitsView(s.pill, event)
+                    || hitsView(s.toolbar, event);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hitsView(View view, MotionEvent event) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() < 0.5f) return false;
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        float x = event.getRawX();
+        float y = event.getRawY();
+        return x >= at[0] && x < at[0] + view.getWidth() && y >= at[1] && y < at[1] + view.getHeight();
+    }
+
+    private static void openGrid(Activity activity) {
+        if (activity == null) return;
+        try {
+            activity.getClass().getMethod("J3").invoke(activity);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyCaptionState(State s) {
+        Context context = s.activity;
+        if (s.expanded) {
+            s.caption.setMaxLines(16);
+            GradientDrawable back = new GradientDrawable();
+            back.setColor(0xBF000000);
+            back.setCornerRadius(dp(context, 10));
+            s.caption.setBackground(back);
+            s.caption.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
+        } else {
+            s.caption.setMaxLines(2);
+            s.caption.setBackground(null);
+            s.caption.setPadding(0, dp(context, 6), 0, dp(context, 6));
         }
     }
 
@@ -378,6 +581,7 @@ public final class AlbumChrome {
         pillBack.setCornerRadius(dp(context, 12));
         pill.setBackground(pillBack);
         pill.setVisibility(View.GONE);
+        pill.setOnClickListener(v -> openGrid(s.activity));
         FrameLayout.LayoutParams pillPlace = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
         pillPlace.leftMargin = dp(context, 16);
@@ -397,7 +601,7 @@ public final class AlbumChrome {
         caption.setVisibility(View.GONE);
         caption.setOnClickListener(v -> {
             s.expanded = !s.expanded;
-            caption.setMaxLines(s.expanded ? 12 : 2);
+            applyCaptionState(s);
         });
         FrameLayout.LayoutParams captionPlace = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -437,8 +641,12 @@ public final class AlbumChrome {
     private static void attachPagerListener(State s) {
         try {
             for (Method m : s.pager.getClass().getMethods()) {
-                if (!"addOnPageChangeListener".equals(m.getName())) continue;
+                String mName = m.getName();
                 Class<?>[] params = m.getParameterTypes();
+                boolean isAddListener = "addOnPageChangeListener".equals(mName)
+                        || ("c".equals(mName) && params.length == 1 && params[0].isInterface()
+                                && params[0].getName().contains("ViewPager$"));
+                if (!isAddListener) continue;
                 if (params.length != 1 || !params[0].isInterface()) continue;
                 Class<?> iface = params[0];
                 Object listener = java.lang.reflect.Proxy.newProxyInstance(
@@ -616,7 +824,7 @@ public final class AlbumChrome {
                     target.getLeft() + target.getWidth() / 2 - s.scroller.getWidth() / 2 + s.scroller.getPaddingLeft(), 0));
         }
         s.expanded = false;
-        s.caption.setMaxLines(2);
+        applyCaptionState(s);
     }
 
     /** Joey's counter, caption and caption arrows on each page are replaced by the layer. */

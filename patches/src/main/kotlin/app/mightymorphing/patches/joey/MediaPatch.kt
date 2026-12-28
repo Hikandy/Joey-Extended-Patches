@@ -21,6 +21,7 @@ private const val MODERN_UI = "Lapp/mightymorphing/extension/joey/ModernUi;"
 private const val POSTS = "Lapp/mightymorphing/extension/joey/PostLayout;"
 private const val DOWNLOADS = "Lapp/mightymorphing/extension/joey/MediaDownload;"
 private const val ALBUM = "Lapp/mightymorphing/extension/joey/AlbumChrome;"
+private const val SUPER_ZOOM = "Lapp/mightymorphing/extension/joey/SuperZoom;"
 
 private val mediaResources = resourcePatch {
     compatibleWith(JOEY)
@@ -121,6 +122,72 @@ internal val mediaHooksPatch = bytecodePatch {
             """,
         )
 
+        // Horizontal album viewer hooks on VerticalViewPager (scoped per-instance via HORIZONTAL_TAG
+        // so GallaryActivity and QAActivity remain vertical).
+        val vpSwap = Fingerprint(
+            definingClass = "Landroidx/viewpager/widget/VerticalViewPager;",
+            name = "c0",
+            returnType = "Landroid/view/MotionEvent;",
+            parameters = listOf("Landroid/view/MotionEvent;"),
+        ).method
+        vpSwap.insertAt(
+            0,
+            """
+            invoke-static {p0}, $ALBUM->isHorizontal(Landroid/view/View;)Z
+            move-result v0
+            if-eqz v0, :vertical_c0
+            return-object p1
+            """,
+            ExternalLabel("vertical_c0", vpSwap.instructions[0]),
+        )
+
+        val vpCanScroll = Fingerprint(
+            definingClass = "Landroidx/viewpager/widget/VerticalViewPager;",
+            name = "g",
+            returnType = "Z",
+            parameters = listOf("Landroid/view/View;", "Z", "I", "I", "I"),
+        ).method
+        vpCanScroll.insertAt(
+            0,
+            """
+            invoke-static/range {p0 .. p0}, $ALBUM->isHorizontal(Landroid/view/View;)Z
+            move-result v0
+            if-eqz v0, :vertical_g
+            invoke-static/range {p0 .. p5}, $ALBUM->canScrollHorizontal(Landroid/view/View;Landroid/view/View;ZIII)Z
+            move-result v0
+            return v0
+            """,
+            ExternalLabel("vertical_g", vpCanScroll.instructions[0]),
+        )
+
+        // Telephoto/Sync-style Super Zoom hooks on SubsamplingScaleImageView (albums & single photos).
+        val ssivTileDpi = Fingerprint(
+            definingClass = "Lcom/davemorrissey/labs/subscaleview/SubsamplingScaleImageView;",
+            name = "setMinimumTileDpi",
+            returnType = "V",
+            parameters = listOf("I"),
+        ).method
+        ssivTileDpi.insertAt(
+            0,
+            """
+            invoke-static {p0, p1}, $SUPER_ZOOM->tileDpi(Landroid/view/View;I)I
+            move-result p1
+            """,
+        )
+
+        val ssivReady = Fingerprint(
+            definingClass = "Lcom/davemorrissey/labs/subscaleview/SubsamplingScaleImageView;",
+            name = "onReady",
+            returnType = "V",
+            parameters = emptyList(),
+        ).method
+        ssivReady.insertAt(
+            0,
+            """
+            invoke-static {p0}, $SUPER_ZOOM->onReady(Landroid/view/View;)V
+            """,
+        )
+
         // Joey leaves fullscreen when a screen opens with its Immersive mode off (BaseActivity.B1),
         // and its picture viewer resets the system bars on every tap (ja.v.T0). In Modern the
         // viewers stay fullscreen, so both return early there. Both have v0 free at the start.
@@ -209,10 +276,10 @@ internal val mediaHooksPatch = bytecodePatch {
 @Suppress("unused")
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
-    description = "Your own download names and folder, full screen media, an album viewer with thumbnails, grid and captions, " +
-        "swiping albums closed, and smooth swipe-to-dismiss on photos. Also turns off Joey's first-run tips, opens the keyboard " +
-        "automatically for homepage and comment search, and adds subreddit suffix filters with filters you can switch on or off " +
-        "without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
+    description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
+        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, and smooth swipe-to-dismiss on photos. Also turns off " +
+        "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, and adds subreddit suffix filters with " +
+        "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
     default = true,
 ) {
     compatibleWith(JOEY)
