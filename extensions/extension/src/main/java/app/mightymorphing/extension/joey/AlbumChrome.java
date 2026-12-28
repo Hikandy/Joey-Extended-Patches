@@ -136,9 +136,11 @@ public final class AlbumChrome {
             if (pager == null) return;
             if (!ModernUi.horizontalAlbum(activity)) {
                 pager.setTag(HORIZONTAL_TAG, null);
+                setSwipeBackEnabled(activity, true);
                 return;
             }
             pager.setTag(HORIZONTAL_TAG, Boolean.TRUE);
+            setSwipeBackEnabled(activity, false);
             Class<?> vpClass = pager.getClass();
             Class<?> basePager = vpClass.getSuperclass();
             while (basePager != null && !basePager.getName().endsWith(".ViewPager")) {
@@ -204,6 +206,36 @@ public final class AlbumChrome {
                     child.setScaleY(1f);
                     child.setAlpha(1f);
                 }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Enables or disables SlidingBaseActivity's horizontal SwipeBack helper (Q0).
+     * VerticalViewPager bypasses dc.a's horizontal-scroll guard, so SwipeBack would otherwise
+     * steal right-swipes in horizontal albums and dismiss the activity.
+     */
+    private static void setSwipeBackEnabled(Activity activity, boolean enabled) {
+        try {
+            Class<?> sliding = null;
+            for (Class<?> type = activity.getClass(); type != null; type = type.getSuperclass()) {
+                if (type.getName().endsWith(".SlidingBaseActivity")) {
+                    sliding = type;
+                    break;
+                }
+            }
+            if (sliding == null) return;
+            try {
+                Method toggle = sliding.getDeclaredMethod(enabled ? "i3" : "h3");
+                toggle.setAccessible(true);
+                toggle.invoke(activity);
+                return;
+            } catch (Throwable ignored) {
+            }
+            Object swipeBack = field(sliding, "Q0").get(activity);
+            if (swipeBack != null) {
+                swipeBack.getClass().getMethod("setTouchEnabled", boolean.class).invoke(swipeBack, enabled);
             }
         } catch (Throwable ignored) {
         }
