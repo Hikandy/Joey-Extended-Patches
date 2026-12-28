@@ -178,8 +178,8 @@ public final class MorpheSettingsActivity extends Activity {
             applyCardContainer(removed, activity, density);
             removed.setLayoutParams(cardLayoutParams(activity, density));
             removed.addView(sectionTitle(activity, "Removed content"));
-            removed.addView(toggleRow(activity, "Restore via Arctic Shift",
-                    "Adds a Restore button to removed posts and comments",
+            removed.addView(toggleRow(activity, "Open on Reveddit",
+                    "Adds a Reveddit button to removed posts and comments",
                     MorpheSettings.undelete(activity),
                     (button, checked) -> MorpheSettings.saveUndelete(activity, checked)));
             column.addView(removed);

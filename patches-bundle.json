@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-28T23:45:00",
-  "description": "## 1.8.17\n\n### Media & Albums\n* **Native Imgur album & gallery viewer:** Imgur `/a/`, `/gallery/`, `/t/`, `/r/`, and multi-image links now open inside Joey's `IAActivity` viewer (with horizontal paging, thumbnail strip, fullscreen grid, captions, vertical swipe-to-dismiss, and Super Zoom) instead of bouncing to the browser.\n* **Modern Imgur SEO slugs & live API:** Fixed album ID extraction for slug URLs like `/gallery/title-ID` and replaced Joey's defunct Imgur endpoint with Imgur's live `post/v1` + `v3` APIs (supporting images, GIFs, and MP4 videos). Toggle **Imgur albums in viewer** in Morphe Settings → Media.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.17/patches-1.8.17.mpp",
+  "created_at": "2026-12-28T23:59:00",
+  "description": "## 1.8.18\n\n### Removed Content\n* **Replaced Arctic Shift with Reveddit:** Tapping the **Reveddit** button on removed or deleted posts and comments now opens the item directly on `reveddit.com` in Joey's configured browser (Arctic Shift's API is currently offline). Removes the background request pool and polling timer so there is zero background overhead.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.18/patches-1.8.18.mpp",
   "signature_download_url": "",
-  "version": "1.8.17"
+  "version": "1.8.18"
 }
