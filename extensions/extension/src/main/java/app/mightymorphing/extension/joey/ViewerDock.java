@@ -70,6 +70,16 @@ public final class ViewerDock {
         return activity != null && ATTACHED.containsKey(activity);
     }
 
+    static View backButton(Activity activity) {
+        if (activity == null) return null;
+        try {
+            Object kept = activity.getWindow().getDecorView().getTag(BACK_TAG);
+            if (kept instanceof View && ((View) kept).getParent() != null) return (View) kept;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /** The icon row keeps clear of the gesture bar from inside the page, over Joey's black. */
     private static void clearGestures(Activity activity, View actions) {
         Object base = actions.getTag(BASE_PAD);
@@ -212,7 +222,7 @@ public final class ViewerDock {
             layoutChanged = true;
         }
         if (dock.metaBadge != null && layoutChanged) {
-            ImageMetadata.positionBadge(activity, page, dock.metaBadge, isAlbum);
+            ImageMetadata.positionBadge(activity, page, dock.metaBadge, isAlbum, dock.back);
         }
         View video = dock.videoView;
         boolean videoOpen = video instanceof ViewGroup && video.getVisibility() == View.VISIBLE;
@@ -251,6 +261,9 @@ public final class ViewerDock {
                 && (dock.back == null || !dock.back.isAttachedToWindow() || layoutChanged || videoStateChanged)) {
             placeBack(activity, dock);
             dock.backChecked = true;
+        }
+        if (dock.metaBadge != null && (layoutChanged || videoStateChanged)) {
+            ImageMetadata.positionBadge(activity, page, dock.metaBadge, isAlbum, dock.back);
         }
         if (videoOpen && dock.playback != null) {
             seat(dock, dock.playback, actions);

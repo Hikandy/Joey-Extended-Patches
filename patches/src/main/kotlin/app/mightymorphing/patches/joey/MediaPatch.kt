@@ -8,6 +8,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.smali.ExternalLabel
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 
 /*
  * Media features shared by Modern UI and Media and tweaks: downloads, full screen media,
@@ -213,6 +214,50 @@ internal val mediaHooksPatch = bytecodePatch {
             """,
         )
 
+        // Video metadata badge hooks on Joey's ExoPlayer controller (ab.c) — scoped to viewers.
+        val exoState = Fingerprint(
+            definingClass = "Lab/c;",
+            name = "h0",
+            returnType = "V",
+            parameters = listOf("Z", "I"),
+        ).method
+        exoState.insertAt(
+            0,
+            """
+            invoke-static {p0, p2}, $IMAGE_METADATA->onExoStateChanged(Ljava/lang/Object;I)V
+            """,
+        )
+
+        val exoSize = Fingerprint(
+            definingClass = "Lab/c;",
+            name = "m",
+            returnType = "V",
+            parameters = listOf("Lcom/google/android/exoplayer2/video/VideoSize;"),
+        ).method
+        exoSize.insertAt(
+            0,
+            """
+            invoke-static {p0, p1}, $IMAGE_METADATA->onExoVideoSize(Ljava/lang/Object;Ljava/lang/Object;)V
+            """,
+        )
+
+        // Raw animated GIF metadata badge hook (Lzd/c0;.d has outs=2, so pass 2 args only).
+        val rawGif = Fingerprint(
+            definingClass = "Lzd/c0;",
+            name = "d",
+            returnType = "Z",
+            parameters = listOf("Landroid/widget/ImageView;", "Ljava/io/File;"),
+        ).method
+        val setGifDrawable = rawGif.indexOfReference(
+            "Landroid/widget/ImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V",
+        )
+        rawGif.insertAt(
+            setGifDrawable + 1,
+            """
+            invoke-static {p0, p1}, $IMAGE_METADATA->attachGif(Landroid/widget/ImageView;Ljava/io/File;)V
+            """,
+        )
+
         // Native Imgur album/gallery viewer hooks: restore IAActivity launch, fix SEO-slug ID
         // extraction, and replace Joey's defunct Imgur API loader.
         val imgurOpen = Fingerprint(
@@ -398,7 +443,7 @@ private object SubredditSearchEndpointFingerprint : Fingerprint(
 )
 
 internal val subredditSearchHooksPatch = bytecodePatch(
-    description = "Loads full subreddit search results instead of Reddit's small autocomplete cap.",
+    description = "Paginates subreddit search to 25 results per page with a 'Load 25 more' row in the sidebar.",
 ) {
     compatibleWith(JOEY)
     extendWith("extensions/extension.mpe")
@@ -415,6 +460,40 @@ internal val subredditSearchHooksPatch = bytecodePatch(
             """,
             ExternalLabel("joey_subreddit_search", search.instructions[0]),
         )
+
+        val sidebarResults = Fingerprint(
+            definingClass = "Lva/g;",
+            name = "g",
+            returnType = "V",
+            parameters = listOf("Ljava/lang/String;", "Ljava/util/List;", "Ljava/util/List;"),
+        ).method
+        val updateCountIdx = sidebarResults.indexOfReference("Lva/g;->K(Lq5/c;)V")
+        val updateCall = sidebarResults.instructions[updateCountIdx] as FiveRegisterInstruction
+        val entryReg = "v${updateCall.registerC}"
+        val adapterReg = "v${updateCall.registerD}"
+        sidebarResults.insertAt(
+            updateCountIdx,
+            """
+            invoke-static {$entryReg, $adapterReg}, $SUBREDDIT_SEARCH->onSidebarResults(Ljava/lang/Object;Ljava/lang/Object;)V
+            """,
+        )
+
+        val subItemBind = Fingerprint(
+            definingClass = "Lva/l;",
+            name = "x",
+            returnType = "V",
+            parameters = listOf("Lq5/c;", "Lva/l\$e;", "I", "Ljava/util/List;"),
+        ).method
+        subItemBind.insertAt(
+            0,
+            """
+            invoke-static {p0, p1, p2}, $SUBREDDIT_SEARCH->bindMoreRow(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :joey_va_l_bind
+            return-void
+            """,
+            ExternalLabel("joey_va_l_bind", subItemBind.instructions[0]),
+        )
     }
 }
 
@@ -422,8 +501,8 @@ internal val subredditSearchHooksPatch = bytecodePatch(
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
     description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
-        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and an image metadata badge with full details. Also turns off " +
-        "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, loads full subreddit search results, and adds subreddit suffix filters with " +
+        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Also turns off " +
+        "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, paginates subreddit search to 25 results per page with a 'Load 25 more' button, and adds subreddit suffix filters with " +
         "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
     default = true,
 ) {
