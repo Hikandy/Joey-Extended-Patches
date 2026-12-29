@@ -22,6 +22,27 @@ private object DrawerAccountBindFingerprint : Fingerprint(
     ),
 )
 
+private object DrawerSlideFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/CustomViews/MyDrawerLayout;",
+    name = "l",
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;", "F"),
+)
+
+private object DrawerOpenedFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/CustomViews/MyDrawerLayout;",
+    name = "k",
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;"),
+)
+
+private object DrawerClosedFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/CustomViews/MyDrawerLayout;",
+    name = "j",
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;"),
+)
+
 /** No name, so it is not listed separately in Morphe. Pulled in by Media and tweaks & Modern UI. */
 internal val apiUsageHooksPatch = bytecodePatch {
     compatibleWith(JOEY)
@@ -40,6 +61,20 @@ internal val apiUsageHooksPatch = bytecodePatch {
         bind.insertAt(
             bind.instructions.lastIndex,
             "invoke-static {p2}, $API_USAGE->attach(Ljava/lang/Object;)V",
+        )
+
+        // Track left drawer visibility so API responses skip UI-thread posts while closed.
+        DrawerSlideFingerprint.method.insertAt(
+            0,
+            "invoke-static {p1, p2}, $API_USAGE->onDrawerSlide(Landroid/view/View;F)V",
+        )
+        DrawerOpenedFingerprint.method.insertAt(
+            0,
+            "invoke-static {p1}, $API_USAGE->onDrawerOpened(Landroid/view/View;)V",
+        )
+        DrawerClosedFingerprint.method.insertAt(
+            0,
+            "invoke-static {p1}, $API_USAGE->onDrawerClosed(Landroid/view/View;)V",
         )
 
         // Morphe Settings toggle.

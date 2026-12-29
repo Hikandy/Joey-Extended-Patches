@@ -1,5 +1,7 @@
 package app.mightymorphing.extension.joey;
 
+import android.content.Context;
+import android.content.res.Resources;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -13,21 +15,36 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * Displays a subreddit's subscriber count and active/online user count directly inside
- * the Join / Joined chip on subreddit pages, in both Modern UI and Classic Joey.
+ * Displays a subreddit's subscriber count (and active/online user count if non-zero)
+ * directly inside the Join / Joined chip on subreddit pages, in both Modern UI and
+ * Classic Joey, and hides dead "0 online" labels in Community Info and subreddit listings.
  * Uses only Joey's already-fetched Subreddit model and in-memory cache — zero extra API calls.
  */
 public final class SubredditJoinStats {
     private static final int MAX_CACHE = 128;
+    private static final int APPLIED_TAG = 0x4d4f0081;
     private static final String SEP = " \u00b7 ";
+    private static final String DEFAULT_INFO_SEP = "  \u2022  ";
 
     static final class Counts {
         final long subscribers;
         final int active;
+        final String suffix;
 
         Counts(long subscribers, int active) {
             this.subscribers = subscribers;
             this.active = active;
+            this.suffix = formatSuffix(subscribers, active);
+        }
+    }
+
+    private static final class Applied {
+        final CharSequence text;
+        final Counts counts;
+
+        Applied(CharSequence text, Counts counts) {
+            this.text = text;
+            this.counts = counts;
         }
     }
 
@@ -42,6 +59,7 @@ public final class SubredditJoinStats {
     // Tracks active ChipGroup -> normalized subreddit key so record() can update UI even when
     // Transformations.distinctUntilChanged skips re-running HomeActivity$a0$c.run().
     private static final WeakHashMap<ViewGroup, String> GROUP_SUB = new WeakHashMap<>();
+    private static volatile boolean sHasGroups;
 
     // Cached reflection handles (resolved at most once).
     private static boolean sSubredditReady;
@@ -55,7 +73,21 @@ public final class SubredditJoinStats {
     private static boolean sRepoReady;
     private static Method sRepoGetCached;
 
+    private static boolean sSubInfoReady;
+    private static Field sSubInfoSubField;
+    private static Field sSubInfoRootField;
+    private static Field sSubInfoCtxField;
+    private static volatile int sOnlineTextId;
+    private static volatile int sVanillaStatsId;
+    private static volatile boolean sResIdsReady;
+    private static volatile String sInfoSeparator;
+
     private SubredditJoinStats() {
+    }
+
+    /** Returns {@code value} only when strictly positive, otherwise {@code null}. */
+    public static Integer nonZeroOrNull(Integer value) {
+        return value != null && value > 0 ? value : null;
     }
 
     /** Called from Lbc/h;.n(Subreddit, List) and Lbc/d;.j(Subreddit). */
@@ -71,18 +103,25 @@ public final class SubredditJoinStats {
 
             long subs = 0L;
             Object subsObj = sSubSubscribers.invoke(subreddit);
-            if (subsObj instanceof Number) subs = ((Number) subsObj).longValue();
+            if (subsObj instanceof Number) subs = Math.max(0L, ((Number) subsObj).longValue());
 
             int active = 0;
             Object activeObj = sSubActive.invoke(subreddit);
-            if (activeObj instanceof Number) active = ((Number) activeObj).intValue();
+            if (activeObj instanceof Number) active = Math.max(0, ((Number) activeObj).intValue());
 
             if (subs <= 0 && active <= 0) return;
-            Counts counts = new Counts(Math.max(0L, subs), Math.max(0, active));
+
+            Counts counts;
             synchronized (CACHE) {
+                Counts prev = CACHE.get(key);
+                if (prev != null && prev.subscribers == subs && prev.active == active) {
+                    return;
+                }
+                counts = new Counts(subs, active);
                 CACHE.put(key, counts);
             }
 
+            if (!sHasGroups) return;
             ArrayList<ViewGroup> targets = null;
             synchronized (GROUP_SUB) {
                 for (Map.Entry<ViewGroup, String> entry : GROUP_SUB.entrySet()) {
@@ -117,11 +156,13 @@ public final class SubredditJoinStats {
             if (key == null) {
                 synchronized (GROUP_SUB) {
                     GROUP_SUB.remove(group);
+                    sHasGroups = !GROUP_SUB.isEmpty();
                 }
                 return;
             }
             synchronized (GROUP_SUB) {
                 GROUP_SUB.put(group, key);
+                sHasGroups = true;
             }
             Counts counts;
             synchronized (CACHE) {
@@ -131,10 +172,54 @@ public final class SubredditJoinStats {
                 Object cachedSub = lookupJoeyCachedSubreddit(rawName);
                 if (cachedSub != null) {
                     record(cachedSub);
-                    return;
                 }
             }
             applyToGroup(group, key);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Called at the end of Lqd/h;.s()V (Community Info sidebar stats).
+     * Records fresh subreddit metadata and hides dead "0 Online" labels when active == 0.
+     */
+    public static void onCommunityInfoBound(Object subInfoGuy) {
+        if (subInfoGuy == null) return;
+        try {
+            ensureSubInfoHandles(subInfoGuy.getClass());
+            if (sSubInfoSubField == null || sSubInfoRootField == null) return;
+            Object sub = sSubInfoSubField.get(subInfoGuy);
+            if (sub != null) {
+                record(sub);
+            }
+            int active = readActive(sub);
+            if (active > 0) return;
+
+            Object rootObj = sSubInfoRootField.get(subInfoGuy);
+            if (!(rootObj instanceof View)) return;
+            View root = (View) rootObj;
+            Context ctx = sSubInfoCtxField != null && sSubInfoCtxField.get(subInfoGuy) instanceof Context
+                    ? (Context) sSubInfoCtxField.get(subInfoGuy)
+                    : root.getContext();
+            ensureInfoResIds(ctx);
+
+            if (sOnlineTextId != 0) {
+                View onlineView = root.findViewById(sOnlineTextId);
+                if (onlineView != null && onlineView.getVisibility() != View.GONE) {
+                    onlineView.setVisibility(View.GONE);
+                }
+            }
+            if (sVanillaStatsId != 0) {
+                View statsView = root.findViewById(sVanillaStatsId);
+                if (statsView instanceof TextView && statsView.getVisibility() == View.VISIBLE) {
+                    TextView tv = (TextView) statsView;
+                    CharSequence current = tv.getText();
+                    String cleaned = stripOnlineTail(current, sInfoSeparator);
+                    if (cleaned != null && current != null && !cleaned.contentEquals(current)) {
+                        tv.setText(cleaned);
+                    }
+                }
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -144,6 +229,7 @@ public final class SubredditJoinStats {
         if (group == null) return;
         String key = subKey;
         if (key == null) {
+            if (!sHasGroups) return;
             synchronized (GROUP_SUB) {
                 key = GROUP_SUB.get(group);
             }
@@ -153,7 +239,7 @@ public final class SubredditJoinStats {
         synchronized (CACHE) {
             counts = CACHE.get(key);
         }
-        if (counts == null) return;
+        if (counts == null || counts.suffix.isEmpty()) return;
 
         boolean changed = false;
         int count = group.getChildCount();
@@ -163,18 +249,40 @@ public final class SubredditJoinStats {
             TextView tv = (TextView) child;
             CharSequence current = tv.getText();
             if (current == null || current.length() == 0) continue;
+            Object tag = tv.getTag(APPLIED_TAG);
+            if (tag instanceof Applied) {
+                Applied applied = (Applied) tag;
+                if (applied.counts == counts && applied.text == current) {
+                    continue;
+                }
+            }
             String base = baseJoinWord(current);
             if (base == null) continue;
-            String formatted = formatJoinText(base, counts.subscribers, counts.active);
+            String formatted = base + counts.suffix;
             if (!formatted.contentEquals(current)) {
                 tv.setText(formatted);
+                tv.setTag(APPLIED_TAG, new Applied(tv.getText(), counts));
                 tv.requestLayout();
                 changed = true;
+            } else {
+                tv.setTag(APPLIED_TAG, new Applied(current, counts));
             }
         }
         if (changed) {
             group.requestLayout();
         }
+    }
+
+    private static int readActive(Object subreddit) {
+        if (subreddit == null) return 0;
+        try {
+            ensureSubredditHandles(subreddit.getClass());
+            if (sSubActive == null) return 0;
+            Object activeObj = sSubActive.invoke(subreddit);
+            if (activeObj instanceof Number) return Math.max(0, ((Number) activeObj).intValue());
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     private static Object lookupJoeyCachedSubreddit(String subName) {
@@ -218,9 +326,74 @@ public final class SubredditJoinStats {
         }
     }
 
+    private static void ensureSubInfoHandles(Class<?> cls) {
+        if (sSubInfoReady) return;
+        sSubInfoReady = true;
+        try {
+            Field d = cls.getDeclaredField("d");
+            d.setAccessible(true);
+            sSubInfoSubField = d;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Field f = cls.getDeclaredField("f");
+            f.setAccessible(true);
+            sSubInfoRootField = f;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Field h = cls.getDeclaredField("h");
+            h.setAccessible(true);
+            sSubInfoCtxField = h;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensureInfoResIds(Context context) {
+        if (sResIdsReady || context == null) return;
+        sResIdsReady = true;
+        try {
+            Resources res = context.getResources();
+            String pkg = context.getPackageName();
+            sOnlineTextId = res.getIdentifier("banner_image_online", "id", pkg);
+            // Match Joey's exact resource name typo ("subsribers" / "seperator").
+            sVanillaStatsId = res.getIdentifier("vanilla_subsribers_online", "id", pkg);
+            int sepId = res.getIdentifier("submission_info_seperator", "string", pkg);
+            sInfoSeparator = sepId != 0 ? res.getString(sepId) : DEFAULT_INFO_SEP;
+        } catch (Throwable ignored) {
+            sInfoSeparator = DEFAULT_INFO_SEP;
+        }
+    }
+
+    static void resetForTest() {
+        synchronized (CACHE) {
+            CACHE.clear();
+        }
+        synchronized (GROUP_SUB) {
+            GROUP_SUB.clear();
+            sHasGroups = false;
+        }
+        sSubredditReady = false;
+        sSubDisplayName = null;
+        sSubSubscribers = null;
+        sSubActive = null;
+    }
+
     // -------------------------------------------------------------------------
     // Pure helpers (shared with ModernUi and unit-tested directly)
     // -------------------------------------------------------------------------
+
+    static String stripOnlineTail(CharSequence text, String separator) {
+        if (text == null) return null;
+        String s = text.toString();
+        if (separator != null && !separator.isEmpty()) {
+            int idx = s.indexOf(separator);
+            if (idx > 0) return s.substring(0, idx).trim();
+        }
+        int dot = s.indexOf('\u2022');
+        if (dot > 0) return s.substring(0, dot).trim();
+        return s;
+    }
 
     static String normalizeSub(String raw) {
         if (raw == null) return null;
@@ -283,10 +456,9 @@ public final class SubredditJoinStats {
         return trimmed.substring(0, end);
     }
 
-    static String formatJoinText(String baseWord, long subscribers, int active) {
-        if (subscribers <= 0 && active <= 0) return baseWord;
-        StringBuilder sb = new StringBuilder(baseWord.length() + 24);
-        sb.append(baseWord);
+    static String formatSuffix(long subscribers, int active) {
+        if (subscribers <= 0 && active <= 0) return "";
+        StringBuilder sb = new StringBuilder(24);
         if (subscribers > 0) {
             sb.append(SEP).append(formatCompact(subscribers));
         }
@@ -294,6 +466,11 @@ public final class SubredditJoinStats {
             sb.append(SEP).append(formatCompact(active)).append(" online");
         }
         return sb.toString();
+    }
+
+    static String formatJoinText(String baseWord, long subscribers, int active) {
+        String suffix = formatSuffix(subscribers, active);
+        return suffix.isEmpty() ? baseWord : baseWord + suffix;
     }
 
     static String formatCompact(long value) {

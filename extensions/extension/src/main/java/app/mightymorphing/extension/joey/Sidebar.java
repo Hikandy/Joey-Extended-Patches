@@ -230,10 +230,10 @@ public final class Sidebar {
             // One wait per row. A row bound mid-scroll used to post again for every request.
             if (item.getTag(WAITING) == null) {
                 item.setTag(WAITING, Boolean.TRUE);
-                item.post(() -> {
+                item.postDelayed(() -> {
                     item.setTag(WAITING, null);
                     paintWhenStill(item);
-                });
+                }, 64L);
             }
             return;
         }

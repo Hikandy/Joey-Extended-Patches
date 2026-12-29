@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -14,6 +15,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -53,6 +55,13 @@ public final class ApiUsage {
     private static volatile Handler sMain;
     private static volatile WeakReference<TextView> sBadgeRef;
     private static volatile boolean sRefreshQueued;
+    private static volatile boolean sDrawerVisible;
+    private static volatile int sNameViewId;
+    private static final Rect VIS_RECT = new Rect();
+    private static String sLastBadgeText;
+    private static int sLastBgColor;
+    private static int sLastFgColor;
+    private static boolean sHasBadgeStyle;
     private static volatile Boolean sEnabled;
     private static volatile Class<?> sHeadersClass;
     private static volatile Method sHeadersGetMethod;
@@ -116,6 +125,7 @@ public final class ApiUsage {
     }
 
     private static void queueRefresh() {
+        if (!sDrawerVisible || Boolean.FALSE.equals(sEnabled)) return;
         WeakReference<TextView> ref = sBadgeRef;
         if (ref == null || ref.get() == null || sRefreshQueued) return;
         sRefreshQueued = true;
@@ -124,6 +134,50 @@ public final class ApiUsage {
         } catch (Throwable ignored) {
             sRefreshQueued = false;
         }
+    }
+
+    static boolean shouldQueueRefreshForTest() {
+        return sDrawerVisible && !Boolean.FALSE.equals(sEnabled);
+    }
+
+    /** Hooked on MyDrawerLayout.l(View, float): refresh when left drawer starts opening. */
+    public static void onDrawerSlide(View drawerView, float offset) {
+        if (offset > 0f) {
+            if (!sDrawerVisible && containsBadge(drawerView)) {
+                sDrawerVisible = true;
+                refreshAttached();
+            }
+        } else if (sDrawerVisible && containsBadge(drawerView)) {
+            sDrawerVisible = false;
+        }
+    }
+
+    /** Hooked on MyDrawerLayout.k(View): left drawer finished opening. */
+    public static void onDrawerOpened(View drawerView) {
+        if (containsBadge(drawerView)) {
+            sDrawerVisible = true;
+            refreshAttached();
+        }
+    }
+
+    /** Hooked on MyDrawerLayout.j(View): left drawer finished closing. */
+    public static void onDrawerClosed(View drawerView) {
+        if (containsBadge(drawerView)) {
+            sDrawerVisible = false;
+        }
+    }
+
+    private static boolean containsBadge(View drawerView) {
+        if (drawerView == null) return false;
+        WeakReference<TextView> ref = sBadgeRef;
+        TextView badge = ref == null ? null : ref.get();
+        if (badge == null) return false;
+        ViewParent parent = badge.getParent();
+        while (parent != null) {
+            if (parent == drawerView) return true;
+            parent = parent.getParent();
+        }
+        return false;
     }
 
     // ---- Pure formatting & level helpers ----
@@ -195,6 +249,13 @@ public final class ApiUsage {
         sLastCode = 0;
         sBadgeRef = null;
         sRefreshQueued = false;
+        sDrawerVisible = false;
+        sNameViewId = 0;
+        sLastBadgeText = null;
+        sLastBgColor = 0;
+        sLastFgColor = 0;
+        sHasBadgeStyle = false;
+        sEnabled = null;
     }
 
     // ---- Settings ----
@@ -248,11 +309,20 @@ public final class ApiUsage {
         }
     }
 
+    private static int nameViewId(View root, Context context) {
+        int id = sNameViewId;
+        if (id == 0) {
+            id = root.getResources().getIdentifier("currentusername", "id", context.getPackageName());
+            if (id != 0) sNameViewId = id;
+        }
+        return id;
+    }
+
     private static void attachToHeader(View root, ModernUi.Palette palette) {
         if (root == null) return;
         Context context = root.getContext();
         if (context == null) return;
-        int nameId = root.getResources().getIdentifier("currentusername", "id", context.getPackageName());
+        int nameId = nameViewId(root, context);
         if (nameId == 0) return;
         View nameView = root.findViewById(nameId);
         if (!(nameView instanceof TextView) || !(nameView.getParent() instanceof ViewGroup)) return;
@@ -301,6 +371,7 @@ public final class ApiUsage {
         name.setMaxWidth(Math.round((hasAvatar ? 132 : 172) * density));
 
         sBadgeRef = new WeakReference<>(badge);
+        sDrawerVisible = badge.isAttachedToWindow() && badge.isShown();
         ModernUi.Palette active = palette != null ? palette
                 : (ModernUi.isModernUiEnabled(context) ? ModernUi.getPalette(context) : null);
         applyBadgeAppearance(badge, name, active);
@@ -308,7 +379,11 @@ public final class ApiUsage {
 
     private static void applyBadgeAppearance(TextView badge, TextView name, ModernUi.Palette palette) {
         long now = SystemClock.elapsedRealtime();
-        badge.setText(formatPill(now));
+        String text = formatPill(now);
+        if (!text.equals(sLastBadgeText) || !text.contentEquals(badge.getText())) {
+            sLastBadgeText = text;
+            badge.setText(text);
+        }
         int level = severityLevel(now);
         int bgColor;
         int fgColor;
@@ -329,29 +404,40 @@ public final class ApiUsage {
             fgColor = (textColor & 0x00FFFFFF) | 0xD9000000;
         }
 
-        float density = badge.getResources().getDisplayMetrics().density;
         GradientDrawable pill;
         if (badge.getBackground() instanceof GradientDrawable) {
             pill = (GradientDrawable) badge.getBackground();
         } else {
+            float density = badge.getResources().getDisplayMetrics().density;
             pill = new GradientDrawable();
             pill.setCornerRadius(999f * density);
             badge.setBackground(pill);
+            sHasBadgeStyle = false;
         }
-        pill.setColor(bgColor);
-        badge.setTextColor(fgColor);
+        if (!sHasBadgeStyle || sLastBgColor != bgColor) {
+            sLastBgColor = bgColor;
+            pill.setColor(bgColor);
+        }
+        if (!sHasBadgeStyle || sLastFgColor != fgColor) {
+            sLastFgColor = fgColor;
+            badge.setTextColor(fgColor);
+        }
+        sHasBadgeStyle = true;
     }
 
     private static void refreshAttached() {
         sRefreshQueued = false;
         WeakReference<TextView> ref = sBadgeRef;
         TextView badge = ref == null ? null : ref.get();
-        if (badge == null || !badge.isAttachedToWindow()) return;
+        if (badge == null || !badge.isAttachedToWindow() || !badge.isShown()
+                || !badge.getGlobalVisibleRect(VIS_RECT)) {
+            sDrawerVisible = false;
+            return;
+        }
         Context context = badge.getContext();
         if (context == null) return;
         ViewGroup row = badge.getParent() instanceof ViewGroup ? (ViewGroup) badge.getParent() : null;
-        int nameId = row == null ? 0
-                : row.getResources().getIdentifier("currentusername", "id", context.getPackageName());
+        int nameId = row == null ? 0 : nameViewId(row, context);
         View nameView = nameId == 0 || row == null ? null : row.findViewById(nameId);
         TextView name = nameView instanceof TextView ? (TextView) nameView : null;
 

@@ -15,14 +15,18 @@ import java.util.WeakHashMap;
  * nothing.
  *
  * Here a comments page that is not on screen holds its first load. It goes ahead when the page comes
- * on screen: Joey's own "now visible" call (CommentsFragment.T) or, as a safety net, a short check that
- * the page's view has reached the screen. A page that is on screen loads exactly as before, and so does
- * a refresh the user asks for.
+ * on screen: Joey's own "now visible" call (CommentsFragment.T) or, as a safety net, layout/attach
+ * listeners plus a single-shot check after initial layout (no repeating polling loop).
  */
 public final class CommentDefer {
-    private static final long POLL_MS = 1500;
+    private static final long SAFETY_CHECK_MS = 600L;
 
-    private static final WeakHashMap<Object, Boolean> PENDING = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Watcher> PENDING = new WeakHashMap<>();
+    private static final Rect SCRATCH_RECT = new Rect();
+
+    private static volatile Class<?> sCachedClass;
+    private static volatile Method sGetViewMethod;
+    private static volatile Method sLoadMethod;
 
     private CommentDefer() {
     }
@@ -30,19 +34,24 @@ public final class CommentDefer {
     /** Joey's CommentsFragment.j1(Z), first thing. True means "do not load yet". */
     public static boolean skip(Object fragment) {
         try {
-            if (fragment == null || !enabled(viewOf(fragment))) return false;
+            if (fragment == null) return false;
             View view = viewOf(fragment);
+            if (!enabled(view)) return false;
             if (view == null || onScreen(view)) {
-                synchronized (PENDING) {
-                    PENDING.remove(fragment);
-                }
+                detachWatcher(fragment);
                 return false;
             }
-            boolean first;
+            Watcher existing;
             synchronized (PENDING) {
-                first = PENDING.put(fragment, Boolean.TRUE) == null;
+                existing = PENDING.get(fragment);
+                if (existing == null) {
+                    existing = new Watcher(fragment, view);
+                    PENDING.put(fragment, existing);
+                } else {
+                    return true;
+                }
             }
-            if (first) watch(fragment, view);
+            existing.attach();
             return true;
         } catch (Throwable t) {
             return false;
@@ -54,48 +63,131 @@ public final class CommentDefer {
         release(fragment);
     }
 
-    private static void release(Object fragment) {
-        boolean waiting;
+    private static void detachWatcher(Object fragment) {
+        Watcher watcher;
         synchronized (PENDING) {
-            waiting = PENDING.remove(fragment) != null;
+            watcher = PENDING.remove(fragment);
         }
-        if (!waiting) return;
+        if (watcher != null) watcher.detach();
+    }
+
+    private static void release(Object fragment) {
+        Watcher watcher;
+        synchronized (PENDING) {
+            watcher = PENDING.remove(fragment);
+        }
+        if (watcher == null) return;
+        watcher.detach();
         try {
-            Method load = fragment.getClass().getMethod("j1", boolean.class);
-            load.invoke(fragment, Boolean.TRUE);
+            ensureMethods(fragment.getClass());
+            if (sLoadMethod != null) sLoadMethod.invoke(fragment, Boolean.TRUE);
         } catch (Throwable ignored) {
         }
     }
 
-    private static void watch(Object fragment, View view) {
-        view.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                boolean waiting;
-                synchronized (PENDING) {
-                    waiting = PENDING.containsKey(fragment);
-                }
-                if (!waiting) return;
-                View now = viewOf(fragment);
-                if (now == null || !now.isAttachedToWindow()) {
-                    synchronized (PENDING) {
-                        PENDING.remove(fragment);
-                    }
-                    return;
-                }
-                if (onScreen(now)) release(fragment);
-                else now.postDelayed(this, POLL_MS);
+    private static final class Watcher implements View.OnAttachStateChangeListener,
+            View.OnLayoutChangeListener, Runnable {
+        private final Object fragment;
+        private View view;
+        private boolean attached;
+
+        Watcher(Object fragment, View view) {
+            this.fragment = fragment;
+            this.view = view;
+        }
+
+        void attach() {
+            if (attached || view == null) return;
+            attached = true;
+            view.addOnAttachStateChangeListener(this);
+            view.addOnLayoutChangeListener(this);
+            view.post(this);
+            view.postDelayed(this, SAFETY_CHECK_MS);
+        }
+
+        void detach() {
+            if (!attached) return;
+            attached = false;
+            if (view != null) {
+                view.removeCallbacks(this);
+                view.removeOnAttachStateChangeListener(this);
+                view.removeOnLayoutChangeListener(this);
             }
-        }, POLL_MS);
+        }
+
+        private void check() {
+            if (!attached) return;
+            View now = viewOf(fragment);
+            if (now == null || !now.isAttachedToWindow()) {
+                detachWatcher(fragment);
+                return;
+            }
+            if (now != view) {
+                view.removeCallbacks(this);
+                view.removeOnAttachStateChangeListener(this);
+                view.removeOnLayoutChangeListener(this);
+                view = now;
+                view.addOnAttachStateChangeListener(this);
+                view.addOnLayoutChangeListener(this);
+            }
+            if (onScreen(now)) {
+                release(fragment);
+            }
+        }
+
+        @Override
+        public void run() {
+            check();
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View v) {
+            check();
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            detachWatcher(fragment);
+        }
+
+        @Override
+        public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                check();
+            }
+        }
     }
 
     private static boolean onScreen(View view) {
-        return view.getWidth() > 0 && view.isShown() && view.getGlobalVisibleRect(new Rect());
+        return view.getWidth() > 0
+                && view.getWindowVisibility() == View.VISIBLE
+                && view.isShown()
+                && view.getGlobalVisibleRect(SCRATCH_RECT);
+    }
+
+    private static void ensureMethods(Class<?> cls) {
+        if (sCachedClass == cls && sGetViewMethod != null && sLoadMethod != null) return;
+        try {
+            if (sGetViewMethod == null || sCachedClass != cls) {
+                sGetViewMethod = cls.getMethod("getView");
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (sLoadMethod == null || sCachedClass != cls) {
+                sLoadMethod = cls.getMethod("j1", boolean.class);
+            }
+        } catch (Throwable ignored) {
+        }
+        sCachedClass = cls;
     }
 
     private static View viewOf(Object fragment) {
         try {
-            Object view = fragment.getClass().getMethod("getView").invoke(fragment);
+            ensureMethods(fragment.getClass());
+            if (sGetViewMethod == null) return null;
+            Object view = sGetViewMethod.invoke(fragment);
             return view instanceof View ? (View) view : null;
         } catch (Throwable t) {
             return null;

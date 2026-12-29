@@ -3175,10 +3175,17 @@ public final class ModernUi {
         dot.fill.setColor(palette.accent);
         dot.ring.setColor(palette.onSurfaceVariant);
         dot.ring.setStrokeWidth(1.5f * density);
-        try {
-            chip.getClass().getMethod("setChipStrokeColor", ColorStateList.class)
-                    .invoke(chip, ColorStateList.valueOf(joined ? palette.accent : palette.onSurface));
-        } catch (Throwable ignored) {
+        if (!dot.hasStrokeColor || dot.lastStrokeColor != (joined ? palette.accent : palette.onSurface)) {
+            int strokeColor = joined ? palette.accent : palette.onSurface;
+            dot.lastStrokeColor = strokeColor;
+            dot.hasStrokeColor = true;
+            ensureChipMethods(chip.getClass());
+            if (sChipSetStrokeColor != null) {
+                try {
+                    sChipSetStrokeColor.invoke(chip, ColorStateList.valueOf(strokeColor));
+                } catch (Throwable ignored) {
+                }
+            }
         }
         if (same) {
             dot.invalidateSelf();
@@ -3186,21 +3193,45 @@ public final class ModernUi {
         }
         int size = Math.round(10 * density);
         dot.setBounds(0, 0, size, size);
-        chipCall(chip, "setChipIcon", new Class[]{android.graphics.drawable.Drawable.class}, dot);
-        chipCall(chip, "setChipIconVisible", new Class[]{boolean.class}, true);
-        chipCall(chip, "setChipIconSize", new Class[]{float.class}, (float) size);
-        try {
-            chip.getClass().getMethod("setChipIconTint", ColorStateList.class).invoke(chip, (Object) null);
-        } catch (Throwable ignored) {
-        }
+        ensureChipMethods(chip.getClass());
+        invokeChipMethod(chip, sChipSetIcon, dot);
+        invokeChipMethod(chip, sChipSetIconVisible, Boolean.TRUE);
+        invokeChipMethod(chip, sChipSetIconSize, (float) size);
+        invokeChipMethod(chip, sChipSetIconTint, null);
         dot.filled = joined;
         dot.scale = 1f;
         dot.invalidateSelf();
     }
 
-    private static void chipCall(View chip, String name, Class<?>[] types, Object arg) {
+    private static Class<?> sChipMethodsClass;
+    private static Method sChipSetStrokeColor;
+    private static Method sChipSetIcon;
+    private static Method sChipSetIconVisible;
+    private static Method sChipSetIconSize;
+    private static Method sChipSetIconTint;
+
+    private static void ensureChipMethods(Class<?> cls) {
+        if (sChipMethodsClass == cls) return;
+        sChipMethodsClass = cls;
+        sChipSetStrokeColor = findChipMethod(cls, "setChipStrokeColor", ColorStateList.class);
+        sChipSetIcon = findChipMethod(cls, "setChipIcon", android.graphics.drawable.Drawable.class);
+        sChipSetIconVisible = findChipMethod(cls, "setChipIconVisible", boolean.class);
+        sChipSetIconSize = findChipMethod(cls, "setChipIconSize", float.class);
+        sChipSetIconTint = findChipMethod(cls, "setChipIconTint", ColorStateList.class);
+    }
+
+    private static Method findChipMethod(Class<?> cls, String name, Class<?>... types) {
         try {
-            chip.getClass().getMethod(name, types).invoke(chip, arg);
+            return cls.getMethod(name, types);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void invokeChipMethod(View chip, Method method, Object arg) {
+        if (method == null) return;
+        try {
+            method.invoke(chip, arg);
         } catch (Throwable ignored) {
         }
     }
@@ -3226,6 +3257,8 @@ public final class ModernUi {
         final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         float scale = 1f;
         boolean filled;
+        int lastStrokeColor;
+        boolean hasStrokeColor;
 
         JoinDot() {
             ring.setStyle(Paint.Style.STROKE);
@@ -3293,6 +3326,11 @@ public final class ModernUi {
             CharSequence now = chipText(child);
             if (now != null && "Info".contentEquals(now)) return false;
             child.setTag(CHIP_SHORT, Boolean.TRUE);
+            if (child instanceof TextView) {
+                ((TextView) child).setText("Info");
+                child.requestLayout();
+                return true;
+            }
             try {
                 child.getClass().getMethod("setText", CharSequence.class).invoke(child, "Info");
                 child.requestLayout();
