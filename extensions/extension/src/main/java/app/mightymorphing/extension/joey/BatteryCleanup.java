@@ -96,6 +96,7 @@ public final class BatteryCleanup {
             PAUSED_HOMES.put(activity, Boolean.TRUE);
         }
         pauseFeedVideos(activity);
+        FastImageLoader.evictIdleConnections();
     }
 
     /** Called at the start of BaseActivity.onResume(). */

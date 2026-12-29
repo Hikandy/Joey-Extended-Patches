@@ -239,6 +239,7 @@ public final class MorpheSettingsActivity extends Activity {
                     "Open Imgur albums and galleries inside Joey instead of the browser",
                     ModernUi.imgurViewer(activity),
                     (btn, checked) -> ModernUi.setImgurViewer(activity, checked)));
+            media.addView(imageDownloadThreadsRow(activity));
             column.addView(media);
         }
         if (MorpheSettings.modernUiControls()) {
@@ -619,6 +620,36 @@ public final class MorpheSettingsActivity extends Activity {
                 "Maximum preview cards per post or comment",
                 MorpheSettings.linkPreviewLimitLabel(MorpheSettings.linkPreviewLimitSetting(activity)),
                 value -> pickLinkPreviewLimit(activity, value));
+    }
+
+    private View imageDownloadThreadsRow(Activity activity) {
+        return choiceRow(activity, "Multi-thread image download",
+                "Splits images 1 MB+ into parallel chunks (HTTP/2 always on)",
+                MorpheSettings.imageDownloadThreadsLabel(MorpheSettings.imageDownloadThreads(activity)),
+                value -> pickImageDownloadThreads(activity, value));
+    }
+
+    private void pickImageDownloadThreads(Activity activity, TextView value) {
+        String[] labels = {
+                "Off (HTTP/2 single stream)",
+                "2 threads",
+                "4 threads (Recommended)",
+                "8 threads",
+                "16 threads (Higher battery / 429 risk)",
+        };
+        int[] values = {1, 2, 4, 8, 16};
+        int current = MorpheSettings.imageDownloadThreads(activity);
+        int selected = 2;
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == current) {
+                selected = i;
+                break;
+            }
+        }
+        MorpheDialog.choices(activity, "Multi-thread image download", labels, selected, which -> {
+            MorpheSettings.saveImageDownloadThreads(activity, values[which]);
+            value.setText(MorpheSettings.imageDownloadThreadsLabel(values[which]));
+        });
     }
 
     private void pickLinkPreviewLimit(Activity activity, TextView value) {

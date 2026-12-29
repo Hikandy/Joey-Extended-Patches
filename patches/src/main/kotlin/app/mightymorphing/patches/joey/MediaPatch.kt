@@ -23,6 +23,7 @@ private const val DOWNLOADS = "Lapp/mightymorphing/extension/joey/MediaDownload;
 private const val ALBUM = "Lapp/mightymorphing/extension/joey/AlbumChrome;"
 private const val SUPER_ZOOM = "Lapp/mightymorphing/extension/joey/SuperZoom;"
 private const val IMGUR = "Lapp/mightymorphing/extension/joey/ImgurViewer;"
+private const val IMAGE_LOADER = "Lapp/mightymorphing/extension/joey/FastImageLoader;"
 private const val SUBREDDIT_SEARCH = "Lapp/mightymorphing/extension/joey/SubredditSearch;"
 
 private val mediaResources = resourcePatch {
@@ -313,6 +314,40 @@ internal val mediaHooksPatch = bytecodePatch {
             """,
         )
 
+        // Upgrade UIL network image fetching to OkHttp3 HTTP/2 + smart multi-thread Range chunks
+        // (>= 1 MB), and raise UIL worker thread priority from MIN_PRIORITY (1) to 4.
+        val uilNetwork = Fingerprint(
+            definingClass = "Lg5/a;",
+            name = "h",
+            returnType = "Ljava/io/InputStream;",
+            parameters = listOf("Ljava/lang/String;", "Ljava/lang/Object;"),
+        ).method
+        uilNetwork.insertAt(
+            0,
+            """
+            iget-object v0, p0, Lg5/a;->a:Landroid/content/Context;
+            invoke-static {v0, p1, p2}, $IMAGE_LOADER->getStreamFromNetwork(Landroid/content/Context;Ljava/lang/String;Ljava/lang/Object;)Ljava/io/InputStream;
+            move-result-object v0
+            if-eqz v0, :joey_uil_network
+            return-object v0
+            """,
+            ExternalLabel("joey_uil_network", uilNetwork.instructions[0]),
+        )
+
+        val uilPriority = Fingerprint(
+            definingClass = "Lb5/e\$b;",
+            name = "z",
+            returnType = "Lb5/e\$b;",
+            parameters = listOf("I"),
+        ).method
+        uilPriority.insertAt(
+            0,
+            """
+            invoke-static {p1}, $IMAGE_LOADER->adjustThreadPriority(I)I
+            move-result p1
+            """,
+        )
+
         // Joey names the saved file from the URL. Swap in the chosen name as it is filed.
         for (name in listOf("E", "F")) {
             val filing = Fingerprint(
@@ -365,7 +400,7 @@ internal val subredditSearchHooksPatch = bytecodePatch(
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
     description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
-        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, and smooth swipe-to-dismiss on photos. Also turns off " +
+        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, and OkHttp3 HTTP/2 + multi-thread chunked image downloads. Also turns off " +
         "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, loads full subreddit search results, and adds subreddit suffix filters with " +
         "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
     default = true,

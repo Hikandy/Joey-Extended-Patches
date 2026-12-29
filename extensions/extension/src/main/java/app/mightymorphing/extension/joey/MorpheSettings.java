@@ -38,6 +38,7 @@ public final class MorpheSettings {
     private static final String KEY_YT_EXO = "youtube_exoplayer";
     private static final String KEY_YT_FEED_AUTOPLAY = "youtube_exoplayer_feed_autoplay";
     private static final String KEY_YT_QUALITY = "youtube_exoplayer_quality";
+    private static final String KEY_IMAGE_DOWNLOAD_THREADS = "image_download_threads";
     private static final String KEY_LIMIT = "comment_media_limit_mb";
     private static final String KEY_LINK_PREVIEW_LIMIT = "link_preview_limit";
     private static final String KEY_TOOLTIPS = "tooltips_disabled";
@@ -68,6 +69,7 @@ public final class MorpheSettings {
     private static volatile Boolean sAutoplay;
     private static volatile Boolean sYoutubeExoPlayer;
     private static volatile Boolean sYoutubeFeedAutoplay;
+    private static volatile Integer sImageDownloadThreads;
     private static volatile boolean sPrefsWatched;
     private static final SharedPreferences.OnSharedPreferenceChangeListener PREFS_WATCH =
             (sp, key) -> clearCache(key);
@@ -412,6 +414,37 @@ public final class MorpheSettings {
         return "1440p";
     }
 
+    /** Thread count for chunked image downloads (1 = Off, 2, 4, 8, or 16). Default is 4. */
+    public static int imageDownloadThreads(Context context) {
+        Integer cached = sImageDownloadThreads;
+        if (cached != null) return cached;
+        Context target = context != null ? context : ModernUi.getContext();
+        if (target == null) return 4;
+        int normalized = normalizeImageDownloadThreads(
+                watchedPrefs(target).getInt(KEY_IMAGE_DOWNLOAD_THREADS, 4));
+        sImageDownloadThreads = normalized;
+        return normalized;
+    }
+
+    public static void saveImageDownloadThreads(Context context, int threads) {
+        int normalized = normalizeImageDownloadThreads(threads);
+        sImageDownloadThreads = normalized;
+        watchedPrefs(context).edit().putInt(KEY_IMAGE_DOWNLOAD_THREADS, normalized).apply();
+    }
+
+    static String imageDownloadThreadsLabel(int threads) {
+        int normalized = normalizeImageDownloadThreads(threads);
+        return normalized <= 1 ? "Off" : normalized + " threads";
+    }
+
+    private static int normalizeImageDownloadThreads(int threads) {
+        if (threads <= 1) return 1;
+        if (threads <= 2) return 2;
+        if (threads <= 4) return 4;
+        if (threads <= 8) return 8;
+        return 16;
+    }
+
     /** Megabytes, or -1 for no limit. Default is 50. */
     public static int mediaLimitMb(Context context) {
         return prefs(context).getInt(KEY_LIMIT, 50);
@@ -643,6 +676,7 @@ public final class MorpheSettings {
             sAutoplay = null;
             sYoutubeExoPlayer = null;
             sYoutubeFeedAutoplay = null;
+            sImageDownloadThreads = null;
             return;
         }
         if (KEY_RESIZE.equals(key)) sResizeEnabled = null;
@@ -651,6 +685,7 @@ public final class MorpheSettings {
         else if (KEY_AUTOPLAY.equals(key)) sAutoplay = null;
         else if (KEY_YT_EXO.equals(key)) sYoutubeExoPlayer = null;
         else if (KEY_YT_FEED_AUTOPLAY.equals(key)) sYoutubeFeedAutoplay = null;
+        else if (KEY_IMAGE_DOWNLOAD_THREADS.equals(key)) sImageDownloadThreads = null;
     }
 
     private static SharedPreferences watchedPrefs(Context context) {
