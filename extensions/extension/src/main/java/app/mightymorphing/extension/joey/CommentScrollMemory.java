@@ -75,6 +75,13 @@ public final class CommentScrollMemory {
     private static volatile Class<?> sAdapterClass;
     private static volatile Method sAdapterItemCount;
 
+    private static volatile Method sFragGetUserVisibleHint;
+    private static volatile Method sFragGetParentFragment;
+
+    private static volatile Method sTxCommitNowAllowingStateLoss;
+    private static volatile Method sTxCommitAllowingStateLoss;
+    private static volatile Method sTxCommit;
+
     private CommentScrollMemory() {
     }
 
@@ -230,6 +237,73 @@ public final class CommentScrollMemory {
         }
     }
 
+    /**
+     * Synchronously commits a {@code FragmentTransaction} via {@code commitNowAllowingStateLoss()}
+     * ({@code r.k()}), safely falling back to {@code commitAllowingStateLoss()} ({@code r.i()})
+     * or {@code commit()} ({@code r.h()}) if synchronous execution is disallowed.
+     */
+    public static void commitNowOrFallback(Object tx) {
+        if (tx == null) return;
+        resolveTxMethods(tx);
+        Method commitNow = sTxCommitNowAllowingStateLoss;
+        if (commitNow != null) {
+            try {
+                commitNow.invoke(tx);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        invokeAsyncCommitFallback(tx);
+    }
+
+    /**
+     * For {@code Loa/g;.d0()V}: synchronously commits {@code Lja/k;} only for the visible/active
+     * post card so Frame 1 renders comments/post immediately, leaving offscreen neighbor cards on
+     * async {@code commit()} ({@code r.h()}) so they do not delay Frame 1.
+     */
+    public static void commitForCard(Object cardFragment, Object tx) {
+        if (tx == null) return;
+        if (cardFragment != null && isUserVisible(cardFragment)) {
+            commitNowOrFallback(tx);
+            return;
+        }
+        resolveTxMethods(tx);
+        Method commit = sTxCommit;
+        if (commit != null) {
+            try {
+                commit.invoke(tx);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        Method commitAllowing = sTxCommitAllowingStateLoss;
+        if (commitAllowing != null) {
+            try {
+                commitAllowing.invoke(tx);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Returns {@code true} when a {@code Lja/h;} comment fragment is the primary visible post
+     * (either the active card in the feed pager or a direct post open from a link/notification).
+     */
+    public static boolean shouldLoadImmediately(Object commentFragment) {
+        try {
+            if (commentFragment == null) return false;
+            if (!isUserVisible(commentFragment)) return false;
+            Object parent = parentFragment(commentFragment);
+            Object grandParent = parent != null ? parentFragment(parent) : null;
+            if (grandParent != null) {
+                return isUserVisible(grandParent);
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     static int positionCountForTest() {
         synchronized (POSITIONS) {
             return POSITIONS.size();
@@ -265,6 +339,11 @@ public final class CommentScrollMemory {
         sLlmScrollWithOffset = null;
         sAdapterClass = null;
         sAdapterItemCount = null;
+        sFragGetUserVisibleHint = null;
+        sFragGetParentFragment = null;
+        sTxCommitNowAllowingStateLoss = null;
+        sTxCommitAllowingStateLoss = null;
+        sTxCommit = null;
     }
 
     private static String submissionId(Object submission) {
@@ -321,6 +400,70 @@ public final class CommentScrollMemory {
         if (sAdapterClass == type) return;
         sAdapterItemCount = findMethod(type, "getItemCount");
         sAdapterClass = type;
+    }
+
+    private static boolean isUserVisible(Object fragment) {
+        try {
+            Class<?> type = fragment.getClass();
+            Method m = sFragGetUserVisibleHint;
+            if (m == null || !m.getDeclaringClass().isAssignableFrom(type)) {
+                m = findMethod(type, "getUserVisibleHint");
+                if (m == null) return false;
+                sFragGetUserVisibleHint = m;
+            }
+            Object result = m.invoke(fragment);
+            return Boolean.TRUE.equals(result);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Object parentFragment(Object fragment) {
+        try {
+            Class<?> type = fragment.getClass();
+            Method m = sFragGetParentFragment;
+            if (m == null || !m.getDeclaringClass().isAssignableFrom(type)) {
+                m = findMethod(type, "getParentFragment");
+                if (m == null) return null;
+                sFragGetParentFragment = m;
+            }
+            return m.invoke(fragment);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void resolveTxMethods(Object tx) {
+        Class<?> type = tx.getClass();
+        Method k = sTxCommitNowAllowingStateLoss;
+        Method i = sTxCommitAllowingStateLoss;
+        Method h = sTxCommit;
+        if ((k != null && k.getDeclaringClass().isAssignableFrom(type))
+                || (i != null && i.getDeclaringClass().isAssignableFrom(type))
+                || (h != null && h.getDeclaringClass().isAssignableFrom(type))) {
+            return;
+        }
+        sTxCommitNowAllowingStateLoss = findMethod(type, "k");
+        sTxCommitAllowingStateLoss = findMethod(type, "i");
+        sTxCommit = findMethod(type, "h");
+    }
+
+    private static void invokeAsyncCommitFallback(Object tx) {
+        Method commitAllowing = sTxCommitAllowingStateLoss;
+        if (commitAllowing != null) {
+            try {
+                commitAllowing.invoke(tx);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        Method commit = sTxCommit;
+        if (commit != null) {
+            try {
+                commit.invoke(tx);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static Field findField(Class<?> type, String name) {

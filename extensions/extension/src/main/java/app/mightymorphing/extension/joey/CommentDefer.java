@@ -37,7 +37,7 @@ public final class CommentDefer {
             if (fragment == null) return false;
             View view = viewOf(fragment);
             if (!enabled(view)) return false;
-            if (view == null || onScreen(view)) {
+            if (view == null || onScreen(view) || CommentScrollMemory.shouldLoadImmediately(fragment)) {
                 detachWatcher(fragment);
                 return false;
             }

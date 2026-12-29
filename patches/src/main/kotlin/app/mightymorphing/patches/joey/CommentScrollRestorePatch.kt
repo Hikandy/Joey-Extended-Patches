@@ -6,6 +6,7 @@ import app.mightymorphing.patches.shared.insertAt
 import app.mightymorphing.patches.shared.writeBody
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
@@ -61,11 +62,27 @@ private object MyApplicationTrimMemoryFingerprint : Fingerprint(
     parameters = listOf("I"),
 )
 
+private object PostSwipeCardAttachFingerprint : Fingerprint(
+    definingClass = "Loa/g;",
+    name = "d0",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentActivityDirectAttachFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/CommentActivity;",
+    name = "B3",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
 /**
  * Restores Joey's remembered comment scroll position synchronously right after setAdapter(...)
- * so frame 1 lays out directly at the saved comment instead of flashing position 0 first, and
- * expands CommentMemory to an 8-post access-order LRU tree cache (with onTrimMemory trimming) plus
- * a 50-post lightweight in-memory scroll-position fallback map.
+ * so frame 1 lays out directly at the saved comment instead of flashing position 0 first,
+ * attaches the active post's child fragments synchronously and triggers its initial load
+ * immediately (eliminating the blank black frame and 250 ms delay), and expands CommentMemory to
+ * an 8-post access-order LRU tree cache (with onTrimMemory trimming) plus a 50-post lightweight
+ * in-memory scroll-position fallback map.
  * No name, so it is not listed separately in Morphe. Pulled in by Media and tweaks & Modern UI.
  */
 internal val commentScrollRestoreHooksPatch = bytecodePatch {
@@ -98,6 +115,40 @@ internal val commentScrollRestoreHooksPatch = bytecodePatch {
             invoke-virtual {v1, v2, v0}, Landroidx/recyclerview/widget/LinearLayoutManager;->scrollToPositionWithOffset(II)V
             """,
             ExternalLabel("morphe_no_cached_scroll", created.instructions[setAdapterIdx + 1]),
+        )
+
+        // Skip Joey's 250 ms postDelayed / 1-frame post before calling j1(true) when this
+        // comment fragment is the active visible post so Frame 1 renders post/comments immediately.
+        val mbOIdx = created.indexOfReference("Lmb/o;->i()Lmb/o;")
+        created.insertAt(
+            mbOIdx,
+            """
+            invoke-static {p0}, $SCROLL_MEM->shouldLoadImmediately(Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :morphe_defer_comment_load
+            const/4 v0, 0x1
+            invoke-virtual {p0, v0}, Lja/h;->j1(Z)V
+            return-void
+            """,
+            ExternalLabel("morphe_defer_comment_load", created.instructions[mbOIdx]),
+        )
+
+        // Attach child Lja/k; synchronously for the visible post card (offscreen neighbors stay async).
+        val cardAttach = PostSwipeCardAttachFingerprint.method
+        val cardCommitIdx = cardAttach.indexOfReference("Landroidx/fragment/app/r;->h()I")
+        val cardTxReg = (cardAttach.instructions[cardCommitIdx] as FiveRegisterInstruction).registerC
+        cardAttach.replaceInstruction(
+            cardCommitIdx,
+            "invoke-static {p0, v$cardTxReg}, $SCROLL_MEM->commitForCard(Ljava/lang/Object;Ljava/lang/Object;)V",
+        )
+
+        // Direct post opens (links/notifications/search) attach Lja/k; synchronously on Frame 1.
+        val directAttach = CommentActivityDirectAttachFingerprint.method
+        val directCommitIdx = directAttach.indexOfReference("Landroidx/fragment/app/r;->h()I")
+        val directTxReg = (directAttach.instructions[directCommitIdx] as FiveRegisterInstruction).registerC
+        directAttach.replaceInstruction(
+            directCommitIdx,
+            "invoke-static {v$directTxReg}, $SCROLL_MEM->commitNowOrFallback(Ljava/lang/Object;)V",
         )
 
         // Lja/h$m;.run() previously performed the post-frame-1 scrollToPositionWithOffset.
