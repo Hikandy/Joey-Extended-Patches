@@ -60,6 +60,13 @@ private object PrefsChangedFingerprint : Fingerprint(
     parameters = listOf("Landroid/content/SharedPreferences;", "Ljava/lang/String;"),
 )
 
+private val TRANSLUCENT_ACTIVITIES = setOf(
+    "o.o.joey.Activities.OpenInApp",
+    "o.o.joey.Activities.SentinalActivity",
+    "o.o.joey.Activities.ExitActivity",
+    "o.o.joey.Activities.AlbumLoadingActivity",
+)
+
 private val predictiveBackManifestPatch = resourcePatch {
     compatibleWith(JOEY)
 
@@ -69,6 +76,47 @@ private val predictiveBackManifestPatch = resourcePatch {
             if (apps.length == 0) error("<application> element not found in AndroidManifest.xml")
             val app = apps.item(0) as Element
             app.setAttribute("android:enableOnBackInvokedCallback", "true")
+
+            val activities = manifest.getElementsByTagName("activity")
+            for (index in 0 until activities.length) {
+                val activity = activities.item(index) as Element
+                val name = activity.getAttribute("android:name")
+                if (name in TRANSLUCENT_ACTIVITIES && activity.getAttribute("android:theme").isEmpty()) {
+                    activity.setAttribute("android:theme", "@style/baseThemeLight.Transparent")
+                }
+            }
+        }
+
+        // Joey's baseThemeLight sets android:windowIsTranslucent="true", which makes every child
+        // activity non-opaque (occludesParent=false) and suppresses cross-activity predictive back
+        // animations. Swipe-to-dismiss viewers and SwipeBack already call setTranslucent(true)
+        // dynamically when a drag starts.
+        document("res/values/styles.xml").use { styles ->
+            val nodes = styles.getElementsByTagName("style")
+            var baseStyle: Element? = null
+            for (index in 0 until nodes.length) {
+                val style = nodes.item(index) as Element
+                if (style.getAttribute("name") == "baseThemeLight") {
+                    baseStyle = style
+                    break
+                }
+            }
+            val target = baseStyle ?: error("style/baseThemeLight was not found in res/values/styles.xml")
+            var updated = false
+            val items = target.getElementsByTagName("item")
+            for (index in 0 until items.length) {
+                val item = items.item(index) as Element
+                if (item.getAttribute("name") == "android:windowIsTranslucent") {
+                    item.textContent = "false"
+                    updated = true
+                }
+            }
+            if (!updated) {
+                val item = styles.createElement("item")
+                item.setAttribute("name", "android:windowIsTranslucent")
+                item.textContent = "false"
+                target.appendChild(item)
+            }
         }
     }
 }
