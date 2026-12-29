@@ -5,6 +5,13 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.1](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.0...v2.2.1) (2026-12-29)
+
+### Reverted
+* **Rolled back `v2.2.0` (`dfecc3d`) to `v2.1.0` (`30810e8`):** Cleanly reverts the combined `v2.2.0` release, removing the `v2.2.0` battery/startup changes (`BatteryStartupPatch`, `MutedFeedAudio`, `FeedBitmapOptimizer`, expanded `BatteryCleanup` pool eviction), smooth animations (`ScrollAnimations`, `MediaMotion`, `MicroAnimations`), and inline `👶` new-account badge update. All features and fixes through `v2.1.0` (including the `NEW · Xd` new-account badge and RES-style user tags) are preserved.
+
+---
+
 ## [2.2.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.1.0...v2.2.0) (2026-12-29)
 
 ### Battery & Startup Efficiency

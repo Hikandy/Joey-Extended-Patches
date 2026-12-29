@@ -783,7 +783,6 @@ public final class ViewerDock {
         /** Past the point where letting go closes the album. */
         boolean past;
         boolean windowClear;
-        boolean springDrag;
         View sheet;
         ColorDrawable wash;
         ValueAnimator glide;
@@ -862,7 +861,6 @@ public final class ViewerDock {
                 sampleTime = event.getEventTime();
                 dragging = false;
                 past = false;
-                springDrag = false;
                 sheet = albumSheet();
                 blocked = sheet == null || zoomed(activity.getWindow().getDecorView());
                 Dock dock = dock();
@@ -872,7 +870,6 @@ public final class ViewerDock {
                     glide = null;
                     running.cancel();
                 }
-                if (sheet != null) MediaMotion.cancel(sheet);
                 park();
                 return false;
             }
@@ -907,7 +904,6 @@ public final class ViewerDock {
                         return false;
                     }
                     dragging = true;
-                    springDrag = ModernUi.horizontalAlbum(activity) && MediaMotion.isSpringDismissEnabled(activity);
                     revealBehind();
                     stopPager();
                     lift(true);
@@ -993,24 +989,6 @@ public final class ViewerDock {
         }
 
         private void follow(float dx, float dy) {
-            if (springDrag && sheet != null) {
-                int height = Math.max(1, sheet.getHeight());
-                if (sheet instanceof ViewGroup) {
-                    ViewGroup group = (ViewGroup) sheet;
-                    for (int i = 0; i < group.getChildCount(); i++) {
-                        View child = group.getChildAt(i);
-                        child.setTranslationX(0f);
-                        child.setTranslationY(dy);
-                        child.setScaleX(1f);
-                        child.setScaleY(1f);
-                    }
-                }
-                MediaMotion.applyDragVisuals(sheet, dy, height);
-                if (wash != null) {
-                    wash.setAlpha(Math.round(255f * MediaMotion.computeBackdropAlpha(dy, height)));
-                }
-                return;
-            }
             float progress = shift(dx, dy);
             if (wash != null) wash.setAlpha(Math.round(255f * 0.8f * (1f - progress)));
         }
@@ -1041,11 +1019,6 @@ public final class ViewerDock {
         }
 
         private void park() {
-            if (sheet != null) {
-                MediaMotion.cancel(sheet);
-                sheet.setTranslationY(0f);
-                MediaMotion.applyDragVisuals(sheet, 0f, Math.max(1, sheet.getHeight()));
-            }
             if (!(sheet instanceof ViewGroup)) return;
             ViewGroup group = (ViewGroup) sheet;
             for (int i = 0; i < group.getChildCount(); i++) {
@@ -1094,40 +1067,20 @@ public final class ViewerDock {
                 if (close) closeAlbum();
                 return;
             }
-            ViewGroup group = (ViewGroup) sheet;
-            View child = group.getChildAt(0);
+            View child = ((ViewGroup) sheet).getChildAt(0);
             float fromX = child.getTranslationX();
             float fromY = child.getTranslationY();
-            if (glide != null) {
-                ValueAnimator running = glide;
-                glide = null;
-                running.cancel();
-            }
-            if (springDrag) {
-                springDrag = false;
-                for (int i = 0; i < group.getChildCount(); i++) {
-                    View c = group.getChildAt(i);
-                    c.setTranslationX(0f);
-                    c.setTranslationY(0f);
-                    c.setScaleX(1f);
-                    c.setScaleY(1f);
-                }
-                sheet.setTranslationY(fromY);
-                MediaMotion.cancel(sheet);
-                int height = Math.max(1, sheet.getHeight());
-                if (close) {
-                    MediaMotion.springDismiss(sheet, wash, fromY, velocityY, height, this::closeAlbum);
-                } else {
-                    MediaMotion.springSnapBack(sheet, wash, fromY, velocityY, this::park);
-                }
-                return;
-            }
             float toX = 0f;
             float toY = 0f;
             if (close) {
                 float length = (float) Math.max(1.0, Math.hypot(fromX, fromY));
                 toX = fromX / length * sheet.getWidth() * 1.2f;
                 toY = fromY / length * sheet.getHeight() * 1.2f;
+            }
+            if (glide != null) {
+                ValueAnimator running = glide;
+                glide = null;
+                running.cancel();
             }
             ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
             animator.setDuration(close ? 220 : 200);

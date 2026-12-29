@@ -18,7 +18,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import org.w3c.dom.Element
 
 private const val CLEANUP = "Lapp/mightymorphing/extension/joey/BatteryCleanup;"
-private const val SETTINGS = "Lapp/mightymorphing/extension/joey/MorpheSettings;"
 
 private val DISABLED_MANIFEST_METADATA = listOf(
     "firebase_crashlytics_collection_enabled",
@@ -102,25 +101,13 @@ private fun MutableMethod.requireBatteryNotLowConstraint() {
 @Suppress("unused")
 val batteryEfficiencyPatch = bytecodePatch(
     name = "Battery efficiency",
-    description = "Stops background ad SDK initializers/providers (AppLovin, Meta Audience Network, AdMob), Firebase/GMS analytics, DataTransport job scheduling/services, Crashlytics data collection and breadcrumb/key logging, Remote Config listeners/fetches, per-request analytics regex matching, Play Billing reconnects and pause checks, PiracyChecker, and the defunct Gfycat SDK; skips Boot/WorkManager spin-up when mail checks and tracked posts are idle; enforces battery-not-low constraints on Mail/Track WorkManager polling; tightens ExoPlayer feed video buffering (5 s min / 15 s max), pauses/releases feed video immediately on screen-off or background, evicts idle OkHttp pools (including JRAW and YouTube), and unbinds the :filedownloader process after downloads finish. Also adds opt-in Battery toggles in Morphe Settings to skip muted feed audio and use 16-bit RGB_565 feed thumbnails.",
+    description = "Stops background ad SDK initializers (AppLovin, Meta Audience Network, AdMob), Firebase/GMS analytics, DataTransport job scheduling, Crashlytics data collection and breadcrumb/key logging, Remote Config listeners/fetches, per-request analytics regex matching, Play Billing reconnects and pause checks, PiracyChecker, and the defunct Gfycat SDK; enforces battery-not-low constraints on Mail/Track WorkManager polling and skips Track polling when no posts are tracked; tightens ExoPlayer feed video buffering (5 s min / 15 s max), pauses/releases feed video immediately on screen-off or background, and unbinds the :filedownloader process after downloads finish.",
 ) {
     compatibleWith(JOEY)
-    dependsOn(
-        batteryEfficiencyManifestPatch,
-        batteryStartupHooksPatch,
-        mutedFeedAudioHooksPatch,
-        feedBitmapHooksPatch,
-    )
+    dependsOn(batteryEfficiencyManifestPatch)
     extendWith("extensions/extension.mpe")
 
     execute {
-        SettingsHookFingerprint.method.insertAt(
-            0,
-            """
-            invoke-static {}, $SETTINGS->enableBattery()V
-            """,
-        )
-
         // Residual Ad SDK startup initializers (keep ContentProvider.attachInfo intact where required).
         returnBoolean(AppLovinInitFingerprint.method, true)
         returnBoolean(FacebookAdsInitFingerprint.method, false)

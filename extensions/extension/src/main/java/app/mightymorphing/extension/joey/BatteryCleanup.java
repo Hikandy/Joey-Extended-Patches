@@ -14,10 +14,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
@@ -37,25 +34,6 @@ public final class BatteryCleanup {
     private static volatile Field sExoViewI;
     private static volatile Field sExoViewN;
     private static volatile Field sExoPlayerJ;
-
-    private static volatile boolean sClientFieldsResolved;
-    private static volatile Field sR1ClientField;
-    private static volatile Field sYtClientField;
-    private static volatile Field sJrawSingletonField;
-    private static volatile Field sJrawAdapterField;
-    private static volatile Field sJrawClientField;
-
-    private static volatile Class<?> sOkHttpClientClass;
-    private static volatile Method sOkHttpPoolMethod;
-    private static volatile Class<?> sOkHttpPoolClass;
-    private static volatile Method sPoolEvictAllMethod;
-
-    private static volatile boolean sMailPrefsResolved;
-    private static volatile Class<?> sMailPrefsClass;
-    private static volatile Method sMailPrefsGetInstance;
-    private static volatile Method sMailPrefsGetInterval;
-    private static volatile Field sSessionSingletonField;
-    private static volatile Method sSessionIsLoggedIn;
 
     private BatteryCleanup() {
     }
@@ -111,47 +89,6 @@ public final class BatteryCleanup {
         pauseFeedVideos(activity);
     }
 
-    /** Returns true when Joey has mail notification checking enabled (fails open on reflection error). */
-    public static boolean isMailCheckEnabled() {
-        try {
-            ensureMailPrefsHandles();
-            if (sMailPrefsGetInstance == null || sMailPrefsGetInterval == null) {
-                return true;
-            }
-            Object prefs = sMailPrefsGetInstance.invoke(null);
-            if (prefs == null) return true;
-            Object intervalObj = sMailPrefsGetInterval.invoke(prefs);
-            if (!(intervalObj instanceof Integer)) return true;
-            if ((Integer) intervalObj < 0) return false;
-
-            // If Session (e9.c) is already constructed and logged out, mail polling cannot run.
-            // Never call e9.c.q() here so boot receivers do not lazily create JRAW/OkHttp.
-            if (sSessionSingletonField != null && sSessionIsLoggedIn != null) {
-                Object session = sSessionSingletonField.get(null);
-                if (session != null) {
-                    Object loggedIn = sSessionIsLoggedIn.invoke(session);
-                    if (loggedIn instanceof Boolean && !((Boolean) loggedIn)) {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        } catch (Throwable ignored) {
-            // Fail open so mail notifications are never silently dropped.
-            return true;
-        }
-    }
-
-    /** Pure decision helper: schedule boot/resume WorkManager jobs if mail or tracked posts are active. */
-    static boolean shouldScheduleBootWork(boolean mailEnabled, boolean hasTrackedPosts) {
-        return mailEnabled || hasTrackedPosts;
-    }
-
-    /** Guards BootBroadCastReceiver.c() from spinning up WorkManager when mail and tracked posts are both off. */
-    public static boolean shouldScheduleBootWork() {
-        return shouldScheduleBootWork(isMailCheckEnabled(), hasTrackedPosts());
-    }
-
     /** Called at the start of BaseActivity.onStop(). */
     public static void onHomeStopped(Activity activity) {
         if (!isHomeActivity(activity)) return;
@@ -160,163 +97,6 @@ public final class BatteryCleanup {
         }
         pauseFeedVideos(activity);
         FastImageLoader.evictIdleConnections();
-        evictAllOkHttpPools();
-    }
-
-    /** Evicts idle sockets across all active OkHttpClient pools without lazily constructing any client. */
-    static int evictAllOkHttpPools() {
-        ensureClientFieldHandles();
-        Set<Object> seenPools = Collections.newSetFromMap(new IdentityHashMap<>());
-        int evicted = 0;
-
-        Object r1Client = readStaticFieldQuiet(sR1ClientField);
-        if (evictOkHttpPool(r1Client, seenPools)) evicted++;
-
-        Object ytClient = readStaticFieldQuiet(sYtClientField);
-        if (ytClient != null && ytClient != r1Client && evictOkHttpPool(ytClient, seenPools)) evicted++;
-
-        Object jrawClient = readJrawOkHttpClient();
-        if (jrawClient != null && jrawClient != r1Client && jrawClient != ytClient
-                && evictOkHttpPool(jrawClient, seenPools)) {
-            evicted++;
-        }
-
-        return evicted;
-    }
-
-    /** Calls client.connectionPool().evictAll() reflectively; returns true if evicted. */
-    static boolean evictOkHttpPool(Object client) {
-        return evictOkHttpPool(client, null);
-    }
-
-    /** Calls client.connectionPool().evictAll() reflectively once per distinct pool object. */
-    static boolean evictOkHttpPool(Object client, Set<Object> seenPools) {
-        if (client == null) return false;
-        try {
-            Class<?> clientCls = client.getClass();
-            Method poolMethod = sOkHttpPoolMethod;
-            if (poolMethod == null || sOkHttpClientClass != clientCls) {
-                synchronized (BatteryCleanup.class) {
-                    if (sOkHttpPoolMethod == null || sOkHttpClientClass != clientCls) {
-                        Method m = clientCls.getDeclaredMethod("connectionPool");
-                        m.setAccessible(true);
-                        sOkHttpPoolMethod = m;
-                        sOkHttpClientClass = clientCls;
-                    }
-                    poolMethod = sOkHttpPoolMethod;
-                }
-            }
-            Object pool = poolMethod.invoke(client);
-            if (pool == null) return false;
-            if (seenPools != null && !seenPools.add(pool)) return false;
-
-            Class<?> poolCls = pool.getClass();
-            Method evictMethod = sPoolEvictAllMethod;
-            if (evictMethod == null || sOkHttpPoolClass != poolCls) {
-                synchronized (BatteryCleanup.class) {
-                    if (sPoolEvictAllMethod == null || sOkHttpPoolClass != poolCls) {
-                        Method m = poolCls.getDeclaredMethod("evictAll");
-                        m.setAccessible(true);
-                        sPoolEvictAllMethod = m;
-                        sOkHttpPoolClass = poolCls;
-                    }
-                    evictMethod = sPoolEvictAllMethod;
-                }
-            }
-            evictMethod.invoke(pool);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static void ensureClientFieldHandles() {
-        if (sClientFieldsResolved) return;
-        synchronized (BatteryCleanup.class) {
-            if (sClientFieldsResolved) return;
-            try {
-                Class<?> r1Cls = Class.forName("zd.r1");
-                Field f = r1Cls.getDeclaredField("a");
-                f.setAccessible(true);
-                sR1ClientField = f;
-            } catch (Throwable ignored) {
-            }
-            try {
-                Class<?> ytCls = Class.forName("app.mightymorphing.extension.joey.YouTubePlayer");
-                Field f = ytCls.getDeclaredField("sYtOkHttpClient");
-                f.setAccessible(true);
-                sYtClientField = f;
-            } catch (Throwable ignored) {
-            }
-            try {
-                Class<?> sessionCls = Class.forName("e9.c");
-                Field singleton = sessionCls.getDeclaredField("o");
-                singleton.setAccessible(true);
-                Field adapter = sessionCls.getDeclaredField("k");
-                adapter.setAccessible(true);
-                Class<?> adapterCls = Class.forName("net.dean.jraw.http.j");
-                Field client = adapterCls.getDeclaredField("a");
-                client.setAccessible(true);
-                sJrawSingletonField = singleton;
-                sJrawAdapterField = adapter;
-                sJrawClientField = client;
-            } catch (Throwable ignored) {
-            }
-            sClientFieldsResolved = true;
-        }
-    }
-
-    private static void ensureMailPrefsHandles() {
-        if (sMailPrefsResolved) return;
-        synchronized (BatteryCleanup.class) {
-            if (sMailPrefsResolved) return;
-            try {
-                Class<?> prefsCls = Class.forName("mb.f");
-                Method getInst = prefsCls.getDeclaredMethod("e");
-                getInst.setAccessible(true);
-                Method getInterval = prefsCls.getDeclaredMethod("f");
-                getInterval.setAccessible(true);
-                sMailPrefsClass = prefsCls;
-                sMailPrefsGetInstance = getInst;
-                sMailPrefsGetInterval = getInterval;
-            } catch (Throwable ignored) {
-            }
-            try {
-                Class<?> sessionCls = Class.forName("e9.c");
-                Field singleton = sessionCls.getDeclaredField("o");
-                singleton.setAccessible(true);
-                Method isLoggedIn = sessionCls.getDeclaredMethod("z");
-                isLoggedIn.setAccessible(true);
-                sSessionSingletonField = singleton;
-                sSessionIsLoggedIn = isLoggedIn;
-            } catch (Throwable ignored) {
-            }
-            sMailPrefsResolved = true;
-        }
-    }
-
-    private static Object readStaticFieldQuiet(Field f) {
-        if (f == null) return null;
-        try {
-            return f.get(null);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Object readJrawOkHttpClient() {
-        if (sJrawSingletonField == null || sJrawAdapterField == null || sJrawClientField == null) {
-            return null;
-        }
-        try {
-            Object session = sJrawSingletonField.get(null);
-            if (session == null) return null;
-            Object adapter = sJrawAdapterField.get(session);
-            if (adapter == null) return null;
-            return sJrawClientField.get(adapter);
-        } catch (Throwable ignored) {
-            return null;
-        }
     }
 
     /** Called at the start of BaseActivity.onResume(). */

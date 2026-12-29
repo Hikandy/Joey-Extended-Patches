@@ -73,10 +73,10 @@ public final class UserBadges {
 
     static final int MAX_AGE_CACHE_ENTRIES = 256;
     static final long AGE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
-    static final int NEW_ACCOUNT_DAYS = 30;
+    static final long NEW_ACCOUNT_WINDOW_MS = 30L * 24L * 60L * 60L * 1000L;
     static final long DAY_MS = 24L * 60L * 60L * 1000L;
-    static final long NEW_ACCOUNT_WINDOW_MS = NEW_ACCOUNT_DAYS * DAY_MS;
-    static final String NEW_ACCOUNT_EMOJI = "\uD83D\uDC76"; // 👶
+    static final int NEW_ACCOUNT_BG = 0xFFD84315;
+    static final int NEW_ACCOUNT_FG = 0xFFFFFFFF;
 
     private static final int MENU_ID_TAG_USER = 0x70517A01;
     private static final int MAX_ABOUT_JSON_BYTES = 64 * 1024;
@@ -479,39 +479,22 @@ public final class UserBadges {
     // ------------------------------------------------------------------
 
     /**
-     * Returns an Apollo-style baby face emoji ({@code "👶"}) for accounts younger than
-     * {@link #NEW_ACCOUNT_DAYS} days, or {@code null} if 30+ days old or invalid.
+     * Returns a compact Apollo-style badge label for accounts younger than 30 days:
+     * {@code "NEW · <1d"}, {@code "NEW · 4d"}, ..., {@code "NEW · 29d"}, or {@code null}
+     * if 30+ days old or invalid.
      */
     public static String formatNewAccountBadge(long createdUtcMs, long nowMs) {
         if (createdUtcMs <= 0L || nowMs <= 0L) return null;
         long ageMs = nowMs - createdUtcMs;
         if (ageMs < 0L) {
             // Slight future clock skew (<1h) counts as <1d; larger skew is treated as invalid.
-            if (ageMs > -3600_000L) return NEW_ACCOUNT_EMOJI;
+            if (ageMs > -3600_000L) return "NEW \u00B7 <1d";
             return null;
         }
         if (ageMs >= NEW_ACCOUNT_WINDOW_MS) return null;
-        return NEW_ACCOUNT_EMOJI;
-    }
-
-    /**
-     * Returns an exact human-readable age string for accounts younger than
-     * {@link #NEW_ACCOUNT_DAYS} days (e.g., {@code "< 1 day old"}, {@code "1 day old"},
-     * {@code "4 days old"}), or {@code null} if 30+ days old or invalid.
-     */
-    public static String formatAccountAgeDetail(long createdUtcSec, long nowSec) {
-        if (createdUtcSec <= 0L || nowSec <= 0L) return null;
-        long ageSec = nowSec - createdUtcSec;
-        if (ageSec < 0L) {
-            if (ageSec > -3600L) return "< 1 day old";
-            return null;
-        }
-        long daySec = 24L * 60L * 60L;
-        if (ageSec >= NEW_ACCOUNT_DAYS * daySec) return null;
-        long days = ageSec / daySec;
-        if (days <= 0L) return "< 1 day old";
-        if (days == 1L) return "1 day old";
-        return days + " days old";
+        long days = ageMs / DAY_MS;
+        if (days <= 0L) return "NEW \u00B7 <1d";
+        return "NEW \u00B7 " + days + "d";
     }
 
     static SpanBounds computeBadgeBounds(int usernameLen, int separatorLen, int badgeTextLen) {
@@ -904,8 +887,7 @@ public final class UserBadges {
             appendPill(ssb, tag.label, tag.colorArgb, contrastTextColor(tag.colorArgb));
         }
         if (ageBadge != null) {
-            ssb.append(' ');
-            ssb.append(ageBadge);
+            appendPill(ssb, ageBadge, NEW_ACCOUNT_BG, NEW_ACCOUNT_FG);
         }
     }
 
@@ -1191,7 +1173,6 @@ public final class UserBadges {
             if (key == null) return;
             UserTag tag = null;
             String ageBadge = null;
-            long ageCreatedUtcMs = 0L;
             long now = System.currentTimeMillis();
             synchronized (LOCK) {
                 tag = TAGS.get(key);
@@ -1199,7 +1180,6 @@ public final class UserBadges {
                     AgeEntry e = AGE_CACHE.get(key);
                     if (e != null && e.isFresh(now, AGE_CACHE_TTL_MS)) {
                         ageBadge = formatNewAccountBadge(e.createdUtcMs, now);
-                        ageCreatedUtcMs = e.createdUtcMs;
                     }
                 }
             }
@@ -1212,12 +1192,10 @@ public final class UserBadges {
             }
             if (ageBadge != null) {
                 if (sub.length() > 0) sub.append(' ');
+                int start = sub.length();
                 sub.append(ageBadge);
-                String detail = formatAccountAgeDetail(ageCreatedUtcMs / 1000L, now / 1000L);
-                if (detail != null) {
-                    sub.append(' ');
-                    sub.append(detail);
-                }
+                sub.setSpan(new PillSpan(NEW_ACCOUNT_BG, NEW_ACCOUNT_FG),
+                        start, sub.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             setSupportSubtitle(activity, sub.length() > 0 ? sub : null);
         } catch (Throwable ignored) {
@@ -1268,15 +1246,9 @@ public final class UserBadges {
             synchronized (LOCK) {
                 AgeEntry age = AGE_CACHE.get(key);
                 if (age != null && age.createdUtcMs > 0L) {
-                    long now = System.currentTimeMillis();
-                    String detail = formatAccountAgeDetail(age.createdUtcMs / 1000L, now / 1000L);
+                    long days = Math.max(0L, (System.currentTimeMillis() - age.createdUtcMs) / DAY_MS);
                     String date = new SimpleDateFormat("MMM d, yyyy", Locale.US).format(new Date(age.createdUtcMs));
-                    if (detail != null) {
-                        info += "  \u00B7  " + NEW_ACCOUNT_EMOJI + " " + detail + " (" + date + ")";
-                    } else {
-                        long days = Math.max(0L, (now - age.createdUtcMs) / DAY_MS);
-                        info += "  \u00B7  " + (days == 0 ? "<1d old" : days + "d old") + " (" + date + ")";
-                    }
+                    info += "  \u00B7  " + (days == 0 ? "<1d old" : days + "d old") + " (" + date + ")";
                 }
             }
 
