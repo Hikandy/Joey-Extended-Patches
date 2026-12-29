@@ -2,12 +2,12 @@ group = "app.mightymorphing"
 
 patches {
     about {
-        name = "Mighty Morphing Patches"
-        description = "Patches for Joey for Reddit 2.1.6.5"
-        source = "https://github.com/ZoomSass/Mighty-Morphing"
-        author = "ZoomSass"
-        contact = "https://github.com/ZoomSass/Mighty-Morphing"
-        website = "https://github.com/ZoomSass/Mighty-Morphing"
+        name = "Joey Extended Patches"
+        description = "Extended patches for Joey for Reddit 2.1.6.5 (compatible with Morphe). Forked from Mighty Morphing by ZoomSass."
+        source = "https://github.com/Hikandy/Joey-Extended-Patches"
+        author = "Hikandy"
+        contact = "https://github.com/Hikandy/Joey-Extended-Patches/issues"
+        website = "https://github.com/Hikandy/Joey-Extended-Patches"
         license = "GPLv3"
     }
 }

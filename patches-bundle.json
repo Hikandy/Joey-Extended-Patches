@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T13:30:00",
-  "description": "## 1.8.34\n\n### New Features\n* **Video & GIF metadata badge + details sheet:** Extends the translucent viewer pill and full details sheet to videos and GIFs (resolution, duration, file size or bitrate-estimated size, codec/stream type, frame rate, audio stream details or muted status, source/URL + Copy URL). Renamed toggle to *Media info badge* in *Morphe Settings → Media*.\n* **Paginated subreddit search (25 at a time):** Limits sidebar subreddit search to 25 results per page and adds a **Load 25 more** button at the bottom of the list that loads the next page on demand.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.34/patches-1.8.34.mpp",
+  "created_at": "2026-12-29T14:55:00",
+  "description": "## 2.0.0 — Joey Extended Patches\n\nFirst public release, rebranded from our fork of **Mighty Morphing** (by ZoomSass), maintained by **Hikandy**.\n\n### What's New in 2.0.0\n* **Rebranded to Joey Extended Patches:** New name, artwork, author metadata, updated README, GitHub issue template, and in-app Problem Report links — with full credit to ZoomSass.\n* **Complete Changelog:** Documented every release from `v1.7.1` through `v1.8.34` in `CHANGELOG.md`.\n* **Safe Upgrade:** Internal settings keys, themes, backups, and patch selections stay intact when upgrading from Mighty Morphing.\n\n### Major Highlights Since Mighty Morphing v1.7.0\n* **YouTube native ExoPlayer** (feed autoplay, position sync, Media Peek, native downloads, 50 MB cache)\n* **OkHttp3 HTTP/2 + multi-thread chunked image downloads** (`Off / 2 / 4 / 8 / 16` threads)\n* **Media metadata badge & details sheet** for photos, videos, and GIFs\n* **Horizontal albums, Super Zoom (20×+), and native Imgur viewer**\n* **Restored video/GIF uploads** + body text on media posts\n* **Predictive Back, zero-flash transitions & 8-tree / 50-post comment memory**\n* **Live API usage pill, Join button subscriber count, working Trending feed & 25/page paginated search**\n* **Extensive battery & CPU efficiency optimizations**",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.0.0/patches-2.0.0.mpp",
   "signature_download_url": "",
-  "version": "1.8.34"
+  "version": "2.0.0"
 }

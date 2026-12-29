@@ -42,7 +42,7 @@ import java.util.TreeMap;
 public final class ProblemReport {
     private static final String CRASH_FILE = "morphe_crashes.txt";
     private static final int KEEP_CRASHES = 3;
-    private static final String HANDLE = "u/ZoomSass";
+    private static final String HANDLE = "https://github.com/Hikandy/Joey-Extended-Patches/issues";
     private static volatile boolean sInstalled;
     private static volatile Context sApp;
 
@@ -148,7 +148,7 @@ public final class ProblemReport {
      */
     static String build(Activity activity, String problem, boolean network) {
         StringBuilder out = new StringBuilder();
-        out.append("Mighty Morphing problem report\n");
+        out.append("Joey Extended Patches problem report\n");
         out.append("Problem: ").append(problem == null ? "not said" : problem).append('\n');
         out.append("Bundle: ").append(bundleVersion()).append('\n');
         try {
@@ -168,6 +168,8 @@ public final class ProblemReport {
         if (MorpheSettings.showHideControls()) patches.add("Show/Hide");
         if (MorpheSettings.undeleteControls()) patches.add("Arctic Shift restore");
         if (MorpheSettings.rateLimitControls()) patches.add("Comment loading fixes");
+        if (MorpheSettings.youtubePlayerControls()) patches.add("YouTube native player");
+        if (MorpheSettings.apiUsageControls()) patches.add("API usage badge");
         if (ApiTrace.usingOtherClient()) patches.add("Log in with your own client ID");
         if (SeasonalBanner.isEnabled()) patches.add("Seasonal sidebar banner");
         if (MorpheSplash.isEnabled()) patches.add("Splash Screen");
@@ -340,7 +342,7 @@ public final class ProblemReport {
             try {
                 report = build(activity, PROBLEMS[picked[0]], network.isChecked());
             } catch (Throwable t) {
-                report = "Mighty Morphing problem report\nThe report could not be built: " + t.getClass().getName();
+                report = "Joey Extended Patches problem report\nThe report could not be built: " + t.getClass().getName();
             }
             text[0] = withNote(report, note);
             body.setText(text[0]);
@@ -459,10 +461,10 @@ public final class ProblemReport {
                 connection.setDoOutput(true);
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(20000);
-                connection.setRequestProperty("User-Agent", "MightyMorphing/" + bundleVersion());
+                connection.setRequestProperty("User-Agent", "JoeyExtendedPatches/" + bundleVersion());
                 connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
                 String form = "content=" + URLEncoder.encode(text, "UTF-8")
-                        + "&syntax=text&expiry_days=30&title=" + URLEncoder.encode("Mighty Morphing report", "UTF-8");
+                        + "&syntax=text&expiry_days=30&title=" + URLEncoder.encode("Joey Extended Patches report", "UTF-8");
                 try (OutputStream body = connection.getOutputStream()) {
                     body.write(form.getBytes(StandardCharsets.UTF_8));
                 }
@@ -668,7 +670,7 @@ public final class ProblemReport {
     private static void uploaded(Activity activity, String link) {
         clip(activity, link);
         LinearLayout page = MorpheDialog.page(activity, "Report uploaded",
-                "The link is copied. Send it to " + HANDLE + " in a Reddit message or chat. It is deleted after 30 days.");
+                "The link is copied. Open an issue at " + HANDLE + " and paste it there. It is deleted after 30 days.");
         TextView shown = new TextView(activity);
         shown.setText(link);
         shown.setTextIsSelectable(true);
@@ -691,7 +693,7 @@ public final class ProblemReport {
     private static void clip(Context context, String text) {
         try {
             ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Mighty Morphing report", text));
+            if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Joey Extended Patches report", text));
         } catch (Throwable ignored) {
         }
     }

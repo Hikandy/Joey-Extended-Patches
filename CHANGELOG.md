@@ -1,3 +1,275 @@
+# Changelog
+
+All notable changes to **Joey Extended Patches** (by **Hikandy**) are documented here.
+Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty Morphing** by **ZoomSass**.
+
+---
+
+## [2.0.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.34...v2.0.0) (2026-12-29)
+
+First public launch of **Joey Extended Patches** — rebranded from the personal fork of **Mighty Morphing** (by ZoomSass), with complete release history, updated tooling, and new artwork.
+
+### Branding & Public Release
+* **Rebranded to Joey Extended Patches:** Updated Morphe bundle metadata (`patches/build.gradle.kts`), Gradle project name (`settings.gradle.kts`), in-app Problem Report strings/links, GitHub issue template, `README.md`, and `banner.png` / `patches-bundle.png` artwork.
+* **Author & Credits:** Author set to **Hikandy** with full attribution to **ZoomSass** ([Mighty Morphing](https://github.com/ZoomSass/Mighty-Morphing)) and upstream GPLv3 license / Morphe `NOTICE` compliance.
+* **Safe Upgrade Path:** Internal package IDs (`app.mightymorphing`), `SharedPreferences` keys, theme export format, and all 21 patch names remain unchanged so existing installs keep every setting, theme, backup, and patch selection intact.
+* **Complete Changelog & Tooling:** Backfilled every version from `v1.7.1` through `v1.8.34` in `CHANGELOG.md`; updated `PatchListGenerator.kt` to always read the newest `.mpp` artifact; added `YouTube native player` and `API usage badge` to `ProblemReport.java`.
+
+### Highlights Since Mighty Morphing v1.7.0
+* **YouTube native ExoPlayer patch:** Plays YouTube links directly in Joey's native player (adaptive DASH up to 4K, timestamp auto-seek, inline feed autoplay, position sync, hold-to-preview Media Peek, native downloads with muxed audio, 50 MB LRU cache, and age-restricted external fallback).
+* **Faster Image Loading:** Replaced UIL's legacy `HttpURLConnection` fetcher with OkHttp3 HTTP/2 + smart multi-threaded HTTP `Range` chunk downloading (Off / 2 / 4 / 8 / 16 threads for ≥ 1 MB images).
+* **Media Metadata Badge & Details Sheet:** Translucent viewer pill + tappable details sheet on photos, videos, and GIFs (resolution, megapixels/aspect ratio, duration, exact or estimated size, codec/stream type, frame rate, audio stream, transfer telemetry, URL copy, lazy EXIF).
+* **Album & Photo Upgrades:** Horizontal album viewer with vertical swipe-to-dismiss, edge-handoff panning, fullscreen grid, rounded expandable captions, Telephoto/Sync-style Super Zoom (20×+), and native Imgur album/gallery viewing.
+* **Media Uploads:** Restored video/GIF uploads in posts and comments with streaming S3 uploads, optional body text on media posts, and *Post as GIF (no sound)* toggle.
+* **Smooth Navigation & Comment Memory:** Android 13–16 Predictive Back, eliminated blank/white/Post #0 flashes on post open, instant scroll-position restoration, 8-post LRU comment tree cache, and 50-post scroll-position memory.
+* **Sidebar, Search & Feeds:** Live Reddit API usage pill next to username, subscriber count in Join button (dead `0 online` hidden), working Trending feed (`/r/popular/rising`), 25/page paginated subreddit search with **Load 25 more**, and hide-read auto-pagination.
+* **Extensive Battery & CPU Efficiency:** Expanded `Battery efficiency` patch to stop DataTransport/Crashlytics/Analytics/Billing/Ad SDK wakeups, gate WorkManager jobs, pause feed video on background/lock across all feeds, eliminate polling loops, and cache hot reflection handles.
+
+---
+
+## [1.8.34](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.33...v1.8.34) (2026-12-29)
+
+### New Features
+* **Video & GIF metadata badge + details sheet:** Extends the translucent viewer pill and full details sheet to ExoPlayer videos/looping GIFs and raw animated GIFs in `PhotoViewer` / `BaseAlbumActivity` (resolution, aspect ratio, duration, frame rate, video codec/bitrate, audio stream details or muted status, exact or bitrate-estimated file size, stream/container type, source/URL + Copy URL). Renamed toggle to *Media info badge* in *Morphe Settings → Media*.
+* **Paginated subreddit search (25 at a time):** Limits sidebar subreddit search to 25 results per page and adds a bold **Load 25 more** row at the bottom of the list that loads the next page on demand with loading/retry states, deduplication against subscribed rows, and recycled-holder listener restoration.
+
+## [1.8.33](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.32...v1.8.33) (2026-12-29)
+
+### New Features
+* **Image metadata badge & details sheet:** Shows a compact translucent pill (`3840×2160 · 2.41 MB · PNG ⓘ`) on both single photos and album pages, fading cleanly with viewer controls and respecting *Hide controls on open*.
+* Tap the badge to open **Image details**: resolution, megapixels, aspect ratio, exact file size, magic-byte format detection, download telemetry (`HTTP/2`, chunk count, speed, or `Disk cache`), source host/filename & URL (with **Copy URL**), and lazy **EXIF** metadata when present.
+* Toggleable under *Morphe Settings → Media → Image info badge* (enabled by default).
+
+## [1.8.32](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.31...v1.8.32) (2026-12-29)
+
+### Performance & Battery
+* **OkHttp3 HTTP/2 image loader:** Replaced Universal Image Loader's legacy `HttpURLConnection` fetcher with an OkHttp3 client supporting HTTP/2 multiplexing and keep-alive connection pooling.
+* **Thread priority lift:** Raised UIL's image loader thread priority from `1` (`Thread.MIN_PRIORITY`) to `4` so scrolling no longer starves image loads.
+* **Smart multi-threaded HTTP `Range` chunk downloading:** Splits images **≥ 1 MB** into parallel HTTP/1.1 connections when `Accept-Ranges: bytes` is advertised (zero extra overhead for smaller images).
+* Added **Multi-thread image download** selector in *Morphe Settings → Media*: **Off / 2 / 4 (default) / 8 / 16 threads**.
+* Includes 302 final-URL targeting, `429`/truncation retries (switching to HTTP/2 on `429`), automatic blocklisting for servers ignoring `Range`, safe cancellation/temp-file cleanup, and idle socket eviction when Joey is backgrounded.
+
+## [1.8.31](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.30...v1.8.31) (2026-12-29)
+
+### Bug Fixes
+* **Eliminated brief Post #0 flash when opening a post:** Synchronously populates `CommentActivity`'s post-pager list in `Loa/e;.R()` when feed items are already in memory, so `ViewPager.setCurrentItem(w1)` selects the tapped post immediately instead of dropping `w1`, briefly rendering Post #0, and jumping. Also avoids wasting a comments request and layout pass on Post #0.
+
+## [1.8.30](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.29...v1.8.30) (2026-12-29)
+
+### Bug Fixes
+* **Eliminated blank black page when opening posts:** Synchronously attaches the opened post's comment fragments (`Loa/g;.d0` when visible and `CommentActivity.B3` for direct opens) using safe `commitNowAllowingStateLoss()` fallback so Frame 1 renders real content instead of an empty container.
+* **Immediate Frame 1 comment/post rendering:** Runs `Lja/h;.j1(true)` immediately for the active visible post (skipping Joey's hardcoded 250 ms post-open delay) and bypasses `CommentDefer` only for the active visible post, keeping offscreen neighbor posts lazy and async.
+
+## [1.8.29](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.28...v1.8.29) (2026-12-29)
+
+### Bug Fixes
+* **Smooth native activity transitions & Predictive Back:** Replaced Joey's legacy `overridePendingTransition` calls on opaque screens (`SlidingBaseActivity`, `PhotoViewer`, `BaseAlbumActivity`, `GallaryActivity`, `QAActivity`) so Android's native open/close and Predictive Back Shell animations run cleanly.
+* **Eliminated dark-mode white window flash:** Added day/night `morphe_window_bg` defaults to `baseThemeLight`, added `baseThemeLight.Media` with a black backdrop for media viewers, and applied each activity's theme canvas color on creation.
+* **Fixed swipe-back / viewer translucency leaks:** Deferred transparent window background wipes until a drag actually begins, guarded `Lv9/l;.b` against zero-offset drags, and restored opaque window state when a swipe drag is cancelled (`Lv9/l;.c`, `PhotoViewer.D`, `ViewerDock.park`).
+
+## [1.8.28](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.27...v1.8.28) (2026-12-29)
+
+### New Features
+* **Multi-post comment memory:** Expanded Joey's comment cache from **1 post** to an **8-post LRU tree cache** (instant reopen with zero extra API calls), trimmed automatically under OS memory pressure (`onTrimMemory`). Added a lightweight **50-post in-memory scroll-position fallback map** (~3 KB) so older evicted posts still jump back to your saved comment position once reloaded.
+
+## [1.8.27](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.26...v1.8.27) (2026-12-29)
+
+### Bug Fixes
+* **Instant comment scroll position restore:** Reopening a post with a remembered comment position now restores the scroll position synchronously right after `setAdapter(...)`, eliminating the 1-frame flash/jump from the top of the post before snapping down to the saved comment.
+
+## [1.8.26](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.25...v1.8.26) (2026-12-29)
+
+### Bug Fixes
+* **Predictive Back cross-activity animations:** Set `android:windowIsTranslucent="false"` on Joey's `baseThemeLight` style so child activities launch opaque and trigger Android's predictive back animations across posts, subreddits, profiles, settings, search, and media. Kept `OpenInApp`, `SentinalActivity`, `ExitActivity`, and `AlbumLoadingActivity` on `@style/baseThemeLight.Transparent`, and preserved dynamic `setTranslucent(true)` for swipe-to-dismiss gestures.
+
+## [1.8.25](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.24...v1.8.25) (2026-12-29)
+
+### New Features
+* **Predictive Back Navigation (Android 13–16):** Enabled `android:enableOnBackInvokedCallback="true"` with an event-driven `OnBackInvokedCallback` bridge. Works across posts, subreddits, profiles, settings, search, and media while preserving drawers, profile search, Morphe Settings, and draft discard dialogs.
+
+## [1.8.24](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.23...v1.8.24) (2026-12-29)
+
+### Bug Fixes
+* **Working Trending tab in right sidebar (`All` / `Frontpage` / `Popular`):** Replaced Joey's shut-down `/api/trending_searches_v1` and `r/trendingsubreddits` endpoints with Reddit's working OAuth `/r/popular/rising` feed (`/r/popular/top?t=hour` fallback), with a 15-minute in-memory cache, 15-second pull-to-refresh cooldown, and screen-off/locked guard.
+
+## [1.8.23](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.22...v1.8.23) (2026-12-29)
+
+### Performance & Battery
+* **Zero API-usage UI wakeups while drawer is closed:** `ApiUsage` tracks `MyDrawerLayout` visibility and skips UI runnables, `getIdentifier` lookups, and pill redraws while the left drawer is closed.
+* **Removed `CommentDefer` polling loop:** Replaced the repeating 1.5s `postDelayed` loop on off-screen `ViewPager` neighbor fragments with event-driven attach/layout listeners, cached reflection, and a single-shot safety check.
+* **Micro-optimizations across `SubredditJoinStats`, `ModernUi`, and `Sidebar`:** Deduplicated back-to-back `record()` calls, added O(1) chip-tag fast path, cached Material `Chip` reflection methods, skipped unchanged `ColorStateList` allocations, and throttled mid-scroll `Sidebar` deferrals to 64 ms.
+
+### Bug Fixes
+* **Hide dead `0 online` labels:** Community Info drawer and subreddit listings now hide the dead `0 online` counter (Reddit no longer returns live online counts via OAuth) while keeping subscriber counts in the Join button.
+
+## [1.8.22](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.21...v1.8.22) (2026-12-29)
+
+### New Features
+* **Subscriber & active counts in Join button:** The Join / Joined chip on subreddit pages and tabs displays subscriber and online counts (e.g., `Join · 2.6M`) in both Modern UI and Classic Joey, reusing Joey's already-fetched metadata with zero extra API calls.
+
+## [1.8.21](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.20...v1.8.21) (2026-12-28)
+
+### Performance & Battery
+* **All feed screens pause/release video immediately:** Extended `BatteryCleanup` and `YouTubePlayer` pause/stop/resume hooks to `SubredditActivity`, `SearchActivity`, `UserProfileActivity`, and `MultiredditActivity` via `BaseActivity`.
+* **Cancel pending YouTube autoplay on pause:** Backgrounding or locking cancels queued feed autoplay debounce runnables and blocks in-flight extractions if the screen locked mid-request.
+* **Prefetch respects Battery Saver & metered data:** Speculative next-card YouTube metadata prefetch skips during Battery Saver, screen-off/locked, or metered cellular connections.
+* **Cleanup & reflection caching:** Removed `Sidebar.diagnoseDrawer`'s delayed dumps, bounded `Undelete`'s cache to 128 LRU entries, cached hot reflection handles across extension classes, and reused scratch `RectF`/`int[]` buffers in `AlbumChrome`.
+
+## [1.8.20](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.19...v1.8.20) (2026-12-28)
+
+### New Features
+* **Live Reddit API usage pill:** Shows your current 10-minute rolling window usage (`used/limit`, e.g. `42/1000`) next to your username in the left sidebar header, turning amber at 70%+ and red at 90%+ or 429. Tap for a full breakdown. Zero extra requests or timers. Toggle **API usage badge** in *Morphe Settings → API usage*.
+
+## [1.8.19](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.18...v1.8.19) (2026-12-28)
+
+### New Features
+* **Expanded subreddit search results:** Sidebar subreddit search queries paginated `GET /subreddits/search?limit=100` (up to ~250 results across 3 pages) instead of Reddit's small 5–10 result autocomplete cap, with a single-word prefix fallback and NSFW preference support. *(Later refined to 25/page + "Load 25 more" in `v1.8.34`.)*
+
+### Bug Fixes
+* **Reverted to Arctic Shift:** Restored the original inline Arctic Shift restore button (undoing the Reveddit browser link from `v1.8.18`).
+
+## [1.8.18](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.17...v1.8.18) (2026-12-28)
+
+### New Features
+* **Replaced Arctic Shift with Reveddit:** Temporarily replaced the inline Arctic Shift button with a direct `reveddit.com` browser link while Arctic Shift's API was offline. *(Reverted in `v1.8.19`.)*
+
+## [1.8.17](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.16...v1.8.17) (2026-12-28)
+
+### New Features
+* **Native Imgur album & gallery viewer:** Imgur `/a/`, `/gallery/`, `/t/`, `/r/`, and multi-image links open inside Joey's `IAActivity` viewer instead of bouncing to the browser.
+* **Modern Imgur SEO slugs & live API:** Fixed album ID extraction for slug URLs like `/gallery/title-ID` and replaced Joey's defunct endpoint with Imgur's live `post/v1` + `v3` APIs (images, GIFs, and MP4 videos). Toggle **Imgur albums in viewer** in *Morphe Settings → Media*.
+
+## [1.8.16](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.15...v1.8.16) (2026-12-28)
+
+### Bug Fixes
+* **Horizontal album swipe-right dismiss:** Disabled Joey's `SlidingBaseActivity` swipe-back gesture when horizontal albums are active so swiping right navigates to the previous image (or pans a zoomed image) instead of dismissing the album. Vertical swipe-to-dismiss and Back still close albums.
+
+## [1.8.15](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.14...v1.8.15) (2026-12-28)
+
+### New Features
+* **Horizontal album viewer:** Albums (`RedditGalleryActivity`, `IAActivity`, `VgyAlbumActivity`) swipe horizontally with a 12dp page gap and zoomed-image edge handoff (`GallaryActivity` and `QAActivity` stay vertical). Toggle **Horizontal albums** in *Morphe Settings → Media*.
+* **Vertical swipe-to-dismiss:** Dragging up or down closes horizontal albums (blocked while zoomed in or touching chrome).
+* **Grid & captions polish:** Tapping the `1 of N` counter pill opens the fullscreen grid overview, page changes sync the thumbnail strip immediately, and expanded captions use a rounded dark card.
+* **Super zoom (albums & single photos):** Raises `SubsamplingScaleImageView` tile sharpness up to native DPI (max 480 DPI vs Joey's 160 DPI), unlocks 20×+ zoom (capped at 64×), sets 3× double-tap zoom (250 ms), and enables one-handed quick scale. Toggle **Super zoom** in *Morphe Settings → Media*.
+
+## [1.8.14](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.13...v1.8.14) (2026-12-28)
+
+### Performance & Battery
+* **Skip primary YouTube range probe:** `ANDROID_VR` direct streams start immediately without a throwaway probe (~250–500 ms faster), with automatic single-retry fallback in `ab.c.c0(PlaybackException)`.
+* **Faster ExoPlayer start buffer:** Lowered `DefaultLoadControl` `bufferForPlaybackMs` from 1500 ms to 500 ms and `bufferForPlaybackAfterRebufferMs` from 2500 ms to 2000 ms (keeping 5 s min / 15 s max).
+* **Warm OkHttp HTTP/2 extraction:** InnerTube requests reuse Joey's `OkHttpClient` (`zd.r1.k()`) connection pool.
+* **Faster feed debounce:** Reduced uncached YouTube feed settle debounce from 180 ms to 100 ms (cached: 40 ms to 30 ms).
+* **Metadata prefetch:** Pre-fetches InnerTube JSON metadata (0 video bytes) for up to 1 adjacent visible YouTube card.
+* **50 MB LRU disk cache:** Non-HLS YouTube streams cache via ExoPlayer's `SimpleCache` (`morphe_yt_exo`) for instant feed-to-fullscreen and scroll-back replay.
+
+## [1.8.13](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.12...v1.8.13) (2026-12-28)
+
+### Bug Fixes
+* **Smart centered-card feed autoplay:** In single-column feeds, autoplay selects the substantially visible playable video closest to vertical screen center instead of stopping on a short non-video post above it.
+* **Faster, non-cancelling YouTube feed loading:** Repeated autoplay ticks for the same card/URL no longer cancel an active debounce or in-flight extraction; reduced settle debounce from 400 ms to 180 ms (cached: 80 ms to 40 ms).
+* **Quicker transient retry & worker headroom:** Transient YouTube extraction failures cool down for 20 s instead of 5 min, and the extraction pool scaled to 3 idle-timeout threads.
+* **Autoplay on feed resume & register fix:** Returning to the feed re-triggers autoplay for the centered playable card after 150 ms, and avoided clobbering `v0` in `Lx8/f0;.m()` for non-YouTube videos.
+
+## [1.8.12](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.11...v1.8.12) (2026-12-27)
+
+### Bug Fixes
+* **Fix Morphe patch loading:** Rebuilt release with `:patches:buildAndroid` (`classes.dex` included) and regenerated `patches-list.json` so Morphe loads the `v1.8.11` upload features cleanly.
+
+## [1.8.11](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.10...v1.8.11) (2026-12-27)
+
+### New Features
+* **Video & GIF uploads restored:** Re-enabled the native `video/*` and `image/gif` file picker in both posts and comments/text-posts.
+* **Streaming post media uploads:** Added `PostUpload` for direct streaming S3 uploads (32 KB buffer, 120s timeout, cancel support, magic-byte MIME detection including `.mov`/`video/quicktime`, and JPEG poster thumbnails).
+* **Body text on media posts:** Added an optional multi-line body text field and a **Post as GIF (no sound)** toggle on the Submit Media tab, wired into `/api/submit` with draft-discard protection on Back.
+* **Comment/text-post improvements:** `EditorUpload` streams `.mp4`/`.mov` video uploads and converts inline `reddit-media:` markers in self posts to `richtext_json`.
+
+## [1.8.10](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.9...v1.8.10) (2026-12-25)
+
+### New Features
+* **Hold-to-preview (Media Peek) for YouTube posts:** Long-pressing a YouTube post thumbnail or card image plays the video directly inside Joey's Media Peek overlay via ExoPlayer, matching regular videos.
+* **Lifecycle & fallback guards:** Releasing mid-extraction cancels cleanly without leaking a player; failures fall back to the static thumbnail instead of launching an external app.
+
+## [1.8.9](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.8...v1.8.9) (2026-12-25)
+
+### Bug Fixes
+* **Age-restricted YouTube links:** Detects 18+ age-gate responses without poisoning the `ANDROID_VR` bot-check cooldown, skips redundant unauthenticated retries, and opens fallback links externally in YouTube/browser (`ACTION_VIEW`) with a toast instead of Joey's broken `YtActivity` WebView embed.
+
+## [1.8.8](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.7...v1.8.8) (2026-12-25)
+
+### Bug Fixes
+* **Fix blank feed after "Temporary hide read" / "Hide read":** When hiding read posts clears all (or ≤ 3) loaded posts in a subreddit, multireddit, OC, or search feed, `HideReadPagination` resets the adapter cleanly, automatically loads the next page, or displays the empty-state view when no more pages exist.
+
+## [1.8.7](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.6...v1.8.7) (2026-12-24)
+
+### Performance & Battery
+* **R1 — Stop `DataTransport` & `FirebaseCrashlytics` wakeups:** No-ops `JobInfoScheduler.b(...)`, forces `DataCollectionArbiter` off, and disables crashlytics/analytics/ad/transport receivers and services in `AndroidManifest.xml`.
+* **R2 — Tame WorkManager polling:** Enforces `batteryNotLow=true` on `MailSchedulerWorker` and `TrackSchedulerWorker`, skips/cancels `TrackSchedulerWorker` when 0 posts are tracked, and reschedules dynamically.
+* **R3 — Coalesce duplicate YouTube extractions:** Deduplicates concurrent in-flight `YouTubePlayer.getOrExtract` calls per `videoId@maxHeight`.
+* **R4 — Pause feed video on screen-off/background:** Hooks `HomeActivity` lifecycle and `BaseActivity.onWindowFocusChanged` to immediately pause/release feed ExoPlayer instances while paused or locked.
+* **R5 — Cut 60–120 Hz `OnPreDrawListener` work:** Fast-paths `ViewerDock.adopt()`, disarms `ModernUi`'s `BannerWatcher` once settled/off-screen, and fast-paths `AlbumChrome.update()`.
+* **R6 — Bounded thread pool:** Replaces `Executors.newCachedThreadPool()` in `Undelete.java` with `CommentMedia.idlePool(2)`.
+
+## [1.8.6](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.5...v1.8.6) (2026-12-24)
+
+### Bug Fixes
+* **YouTube URL parsing & backstop hook:** Handles Reddit Markdown backslash-escaped IDs (`\_` / `%5C_`), HTML `&amp;` entities, `attribution_link?u=...` wrappers, illegal `URI` characters, `www.m.`/`gaming.` subdomains, `/vi/`, `?vi=`, `/u/<user>/`, `youtu.be/watch?v=...`, and scheme-less links. Adds a backstop hook on `fb.a.I` (the sole `YtActivity` launcher) with bypass tracking to prevent loops.
+
+## [1.8.5](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.4...v1.8.5) (2026-12-24)
+
+### New Features
+* **YouTube native downloads:** Tapping the download icon on a YouTube video (in fullscreen `PhotoViewer` or on feed post cards) downloads video + audio using chunked HTTP range requests, muxes adaptive tracks locally with zero re-encoding (`MediaExtractor`/`MediaMuxer`), and saves to Joey's download folder (with `MediaStore` fallback, custom filenames, progress notifications, and stale temp cleanup).
+
+## [1.8.4](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.3...v1.8.4) (2026-12-24)
+
+### Bug Fixes
+* **YouTube adaptive playback via `DashMediaSource`:** Builds an in-memory DASH MPD from YouTube's `initRange`/`indexRange`/`approxDurationMs`, fixing video freezing while audio continues after seeking/syncing between feed and fullscreen.
+* Prefers MP4 AAC (`mp4a`) over WebM Opus in the 96–192 kbps range and adds a 5-minute negative cache for unplayable/geo-blocked YouTube videos.
+
+## [1.8.3](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.2...v1.8.3) (2026-12-24)
+
+### Bug Fixes
+* **Sync YouTube playback position:** Uses a deterministic per-video synthetic URI (`https://morphe-yt.invalid/<videoId>.mp4`) so Joey's built-in playback position cache (`Lab/i`) syncs progress seamlessly between inline feed autoplay and fullscreen `PhotoViewer`.
+
+## [1.8.2](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.1...v1.8.2) (2026-12-24)
+
+### New Features
+* **Inline YouTube feed autoplay:** Autoplays YouTube posts directly inside Joey's feed via `ZSimpleExoplayerView` + hardware-decoded ExoPlayer, respecting Joey's autoplay (Always / Wi-Fi only / Off) and mute settings with a scroll-settle debounce and safe cancellation. Toggle under *Morphe Settings → YouTube player → Autoplay YouTube in feed*.
+
+## [1.8.1](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.0...v1.8.1) (2026-12-24)
+
+### Bug Fixes
+* **YouTube stream probing & PoToken headers:** Replaced HTTP `HEAD` probing with HTTP `GET` `Range: bytes=0-1023`, added `ANDROID` (`20.10.38`) + `visitorData`-bound `PotHelper` PoToken extraction with client headers, added a 10-minute cooldown when `ANDROID_VR` hits `LOGIN_REQUIRED`, and added mid-audio `Range` verification to prevent Error 153 fallbacks.
+
+## [1.8.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.7.2...v1.8.0) (2026-12-24)
+
+### New Features
+* **New Patch — YouTube native player:** Intercepts YouTube links from posts and comments (`watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `/live/`, `m.youtube.com`, `music.youtube.com`) and plays them inside Joey's native `PhotoViewer` using hardware-decoded adaptive video + audio, HLS, or progressive MP4.
+* **Preferred quality & auto-seek:** Defaults to **720p** (configurable: `360p`, `480p`, `720p`, `1080p`, `1440p`, `Max`) and automatically seeks to `?t=` / `&start=` / `#t=` timestamps.
+* **InnerTube + PotHelper fallback:** Uses `ANDROID_VR` direct streams with offline `app.morphe.pot.helper` (or Morphe MicroG) PoToken fallback, `IOS` / `TVHTML5_SIMPLY_EMBEDDED_PLAYER` fallbacks, and automatic fallback to Joey's normal handler on failure.
+
+## [1.7.2](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.7.1...v1.7.2) (2026-12-18)
+
+### Bug Fixes
+* **Exact inline media aspect ratio on initial load:** Fixed inline GIFs and pictures in comments and post previews with unknown HTML dimensions stretching vertically into a square placeholder until drag-resized.
+* **Dimension cache & relayout:** Cached decoded dimensions per URL (`KNOWN_SIZES` bounded LRU) to prevent layout jumps on rebind, fixed unloaded comment video decode height, and preserved per-tile aspect ratios in multi-image galleries.
+
+## [1.7.1](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.7.0...v1.7.1) (2026-12-02)
+
+### New Features
+* **Fork patches added:** `Battery efficiency`, `Auto load sidebar` (with 350 ms settle debounce and account-scoped cache), `More link previews`, `Reply auto open keyboard` (with reply card expand keyboard fix), and `Download GIFs as .gif`.
+* **Upstream Sync (`v1.7.0`):** Merged `Comment loading fixes`, `Media and tweaks`, Fonts window with `.ttf`/`.otf` import, left-side thumbnails, video/GIF Back button, Modern UI bottom toolbar fix, midnight rollover fix for seasonal banners, and redesigned Problem Report.
+
+### Performance & Battery
+* **Initial `Battery efficiency` patch:** Blocks residual ad SDKs (AppLovin, Meta Audience Network, AdMob), Firebase/GMS analytics, DataTransport, Remote Config listeners/fetches, Crashlytics logging, Play Billing reconnects/pause checks, PiracyChecker, and Gfycat SDK; caps ExoPlayer feed video buffer (5 s min / 15 s max); unbinds `:filedownloader` when idle; adds `IdleThreadPool`, GIF 2× decode cap, cached hot `MorpheSettings` flags, reused draw objects, offscreen banner fast-exit, and `ViewerDock` per-frame caching.
+
+### Bug Fixes
+* Fixed inline comment GIF autoplay freeze when scrolling comments (`CommentGifWatcher`).
+* Fixed `Auto load sidebar` `ExternalLabel` crash.
+
+---
+
+## Upstream History — Mighty Morphing (by ZoomSass)
+
 ## [1.7.0](https://github.com/ZoomSass/Mighty-Morphing/compare/v1.6.1...v1.7.0) (2026-12-01)
 
 ### 🐛 Bug Fixes
@@ -166,7 +438,7 @@
 ### 🐛 Bug Fixes
 
 * compile the rebuilt method body on Morphe 2.0 ([958b247](https://github.com/ZoomSass/Mighty-Morphing/commit/958b247db2ffc31153d4ee4f79978cb3298c1b1a))
-* rebuild methods that need more registers on Morphe 2.0 ([2e8f157](https://github.com/ZoomSass/Mighty-Morphing/commit/2e8f157fe3363b51d6fdd4e17c891b313d539ec4))
+* rebuild methods that need more registers on Morphe 2.0 ([2e8f157](https://github.com/ZoomSass/Mighty-Morphing/commit/2e8f157fe3363b51d6fdd4e17c891b13d539ec4))
 
 ## [1.0.3](https://github.com/ZoomSass/Mighty-Morphing/compare/v1.0.2...v1.0.3) (2026-10-18)
 

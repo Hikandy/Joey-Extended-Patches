@@ -6,11 +6,11 @@ body:
   - type: markdown
     attributes:
       value: |
-        # Mighty Morphing Patches bug report
+        # Joey Extended Patches bug report
 
         Before creating a new bug report, please keep the following in mind:
 
-        - **Do not submit a duplicate bug report**: Search for existing bug reports [here](https://github.com/ZoomSass/Mighty-Morphing/issues?q=label%3A%22Bug+report%22).
+        - **Do not submit a duplicate bug report**: Search for existing bug reports [here](https://github.com/Hikandy/Joey-Extended-Patches/issues?q=label%3A%22Bug+report%22).
   - type: textarea
     attributes:
       label: Bug description

@@ -1,4 +1,4 @@
-rootProject.name = "mighty-morphing"
+rootProject.name = "joey-extended-patches"
 
 pluginManagement {
     repositories {
