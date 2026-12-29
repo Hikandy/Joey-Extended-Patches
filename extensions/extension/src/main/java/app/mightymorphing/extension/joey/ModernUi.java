@@ -3127,7 +3127,7 @@ public final class ModernUi {
             return;
         }
         if (!"join".equals(kind)) return;
-        boolean joined = !"join".equals(chipLabel(child));
+        boolean joined = SubredditJoinStats.isJoinedLabel(chipLabel(child));
         Object previous = child.getTag(JOIN_STATE);
         if (previous instanceof Boolean && ((Boolean) previous) == joined
                 && child.getTag(JOIN_DOT) instanceof JoinDot) {
@@ -3141,6 +3141,7 @@ public final class ModernUi {
         if (!(group instanceof ViewGroup)) return;
         ViewGroup chips = (ViewGroup) group;
         watchChips(chips);
+        SubredditJoinStats.applyToGroup(chips, null);
         Context context = container.getContext();
         orderHeaderChips(chips, context);
         boolean sort = chipSort(context);
@@ -3151,12 +3152,12 @@ public final class ModernUi {
             String value = chipLabel(child);
             boolean show;
             if (value.contains("community")) show = info;
-            else if (value.equals("join") || value.equals("joined") || value.startsWith("unjoin")) show = join;
+            else if (SubredditJoinStats.isJoinLabel(value)) show = join;
             else show = sort;
             int visibility = show ? View.VISIBLE : View.GONE;
             if (child.getVisibility() != visibility) child.setVisibility(visibility);
-            if (value.equals("join") || value.equals("joined") || value.startsWith("unjoin")) {
-                paintJoinDot(child, !value.equals("join"));
+            if (SubredditJoinStats.isJoinLabel(value)) {
+                paintJoinDot(child, SubredditJoinStats.isJoinedLabel(value));
             }
         }
     }
@@ -3307,7 +3308,7 @@ public final class ModernUi {
         if (Boolean.TRUE.equals(child.getTag(CHIP_SHORT))) return "info";
         String value = chipLabel(child);
         if (value.contains("community")) return "info";
-        if (value.equals("join") || value.equals("joined") || value.startsWith("unjoin")) return "join";
+        if (SubredditJoinStats.isJoinLabel(value)) return "join";
         return "sort";
     }
 

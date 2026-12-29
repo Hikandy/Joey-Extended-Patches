@@ -380,5 +380,6 @@ val mediaAndTweaksPatch = bytecodePatch(
         subredditFiltersHooksPatch,
         subredditSearchHooksPatch,
         apiUsageHooksPatch,
+        subredditJoinStatsHooksPatch,
     )
 }
