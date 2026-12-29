@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T09:32:00",
-  "description": "## 1.8.26\n\n### Fixes\n* **Predictive Back cross-activity animations:** Set `android:windowIsTranslucent=\"false\"` on Joey's `baseThemeLight` style so child activities launch opaque (`occludesParent=true`) and trigger Android's predictive back animations across posts, subreddits, profiles, settings, search, and media. Kept `OpenInApp`, `SentinalActivity`, `ExitActivity`, and `AlbumLoadingActivity` on `@style/baseThemeLight.Transparent`, and preserved dynamic `setTranslucent(true)` on swipe-to-dismiss gestures.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.26/patches-1.8.26.mpp",
+  "created_at": "2026-12-29T09:50:00",
+  "description": "## 1.8.27\n\n### Fixes\n* **Instant comment scroll position restore:** Reopening a post with a remembered comment position now restores the scroll position synchronously right after `setAdapter(...)`, eliminating the 1-frame flash/jump from the top of the post before snapping down to your saved comment.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.27/patches-1.8.27.mpp",
   "signature_download_url": "",
-  "version": "1.8.26"
+  "version": "1.8.27"
 }

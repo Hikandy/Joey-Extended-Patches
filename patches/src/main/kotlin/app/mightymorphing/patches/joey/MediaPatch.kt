@@ -383,5 +383,6 @@ val mediaAndTweaksPatch = bytecodePatch(
         subredditJoinStatsHooksPatch,
         trendingFeedHooksPatch,
         predictiveBackHooksPatch,
+        commentScrollRestoreHooksPatch,
     )
 }
