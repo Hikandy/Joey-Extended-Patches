@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T08:50:00",
-  "description": "## 1.8.24\n\n### Fixes\n* **Working Trending tab in right sidebar (`All` / `Frontpage` / `Popular`):** Completely replaced Joey's shut-down `/api/trending_searches_v1` and `r/trendingsubreddits` endpoints with Reddit's working OAuth `/r/popular/rising` feed (with `/r/popular/top?t=hour` fallback). Tapping an item opens the post directly in Joey, with a 15-minute in-memory cache, 15-second pull-to-refresh cooldown, screen-off/locked guard, and zero extra API calls for trending subreddits.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.24/patches-1.8.24.mpp",
+  "created_at": "2026-12-29T09:18:00",
+  "description": "## 1.8.25\n\n### Features\n* **Predictive Back Navigation (Android 13–16):** Enabled `android:enableOnBackInvokedCallback=\"true\"` with a lightweight, event-driven `OnBackInvokedCallback` bridge. Cross-activity predictive back animations work across posts, subreddits, profiles, settings, search, and media. Drawers, profile search, Morphe Settings, and draft discard dialogs (`SubmitActivity` / `ReplyActivity`) continue intercepting back cleanly. On the home screen, predictive back-to-home activates when Joey's *Settings → General → Confirm before exiting* and *Open left drawer with back button* are turned off.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.25/patches-1.8.25.mpp",
   "signature_download_url": "",
-  "version": "1.8.24"
+  "version": "1.8.25"
 }
