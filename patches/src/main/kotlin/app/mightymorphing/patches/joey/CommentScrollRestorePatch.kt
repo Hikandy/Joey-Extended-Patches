@@ -76,13 +76,21 @@ private object CommentActivityDirectAttachFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
+private object FeedDataAgentInitFingerprint : Fingerprint(
+    definingClass = "Loa/e;",
+    name = "R",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
 /**
  * Restores Joey's remembered comment scroll position synchronously right after setAdapter(...)
  * so frame 1 lays out directly at the saved comment instead of flashing position 0 first,
- * attaches the active post's child fragments synchronously and triggers its initial load
- * immediately (eliminating the blank black frame and 250 ms delay), and expands CommentMemory to
- * an 8-post access-order LRU tree cache (with onTrimMemory trimming) plus a 50-post lightweight
- * in-memory scroll-position fallback map.
+ * populates CommentActivity's post-pager list synchronously so ViewPager opens directly on the
+ * tapped post without flashing Post #0, attaches the active post's child fragments synchronously
+ * and triggers its initial load immediately (eliminating the blank black frame and 250 ms delay),
+ * and expands CommentMemory to an 8-post access-order LRU tree cache (with onTrimMemory trimming)
+ * plus a 50-post lightweight in-memory scroll-position fallback map.
  * No name, so it is not listed separately in Morphe. Pulled in by Media and tweaks & Modern UI.
  */
 internal val commentScrollRestoreHooksPatch = bytecodePatch {
@@ -149,6 +157,20 @@ internal val commentScrollRestoreHooksPatch = bytecodePatch {
         directAttach.replaceInstruction(
             directCommitIdx,
             "invoke-static {v$directTxReg}, $SCROLL_MEM->commitNowOrFallback(Ljava/lang/Object;)V",
+        )
+
+        // Populate CommentActivity's post-pager list synchronously before ViewPager.setAdapter /
+        // setCurrentItem(w1) so T0 starts directly on the tapped post w1 instead of flashing Post #0.
+        val feedInit = FeedDataAgentInitFingerprint.method
+        feedInit.insertAt(
+            0,
+            """
+            invoke-static {p0}, $SCROLL_MEM->populateFeedSync(Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :morphe_async_feed_init
+            return-void
+            """,
+            ExternalLabel("morphe_async_feed_init", feedInit.instructions[0]),
         )
 
         // Lja/h$m;.run() previously performed the post-frame-1 scrollToPositionWithOffset.

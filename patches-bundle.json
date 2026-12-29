@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T11:05:22",
-  "description": "## 1.8.30\n\n### Fixes\n* **Eliminated blank black page when opening posts:** Synchronously attaches the opened post's comment fragments (`Loa/g;.d0` when visible and `CommentActivity.B3` for direct opens) using safe `commitNowAllowingStateLoss()` fallback so Frame 1 renders real content instead of an empty container.\n* **Immediate Frame 1 comment/post rendering:** Runs `Lja/h;.j1(true)` immediately for the active visible post (skipping Joey's hardcoded 250 ms post-open delay) and bypasses `CommentDefer` only for the active visible post, so cached posts show comments directly on Frame 1 and new posts show the post card immediately while fetching comments 250 ms+ sooner. Offscreen neighbor posts stay lazy and async to preserve battery and API quota.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.30/patches-1.8.30.mpp",
+  "created_at": "2026-12-29T11:27:32",
+  "description": "## 1.8.31\n\n### Fixes\n* **Eliminated brief Post #0 flash when opening a post:** Synchronously populates `CommentActivity`'s post-pager list in `Loa/e;.R()` when feed items are already in memory, so `ViewPager.setCurrentItem(w1)` selects the tapped post immediately instead of dropping `w1`, briefly rendering the topmost post (#0), and jumping to `w1`. Also avoids wasting a comments request and layout pass on Post #0 when opening any other post from the feed.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.31/patches-1.8.31.mpp",
   "signature_download_url": "",
-  "version": "1.8.30"
+  "version": "1.8.31"
 }

@@ -1,7 +1,9 @@
 package app.mightymorphing.extension.joey;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -81,6 +83,16 @@ public final class CommentScrollMemory {
     private static volatile Method sTxCommitNowAllowingStateLoss;
     private static volatile Method sTxCommitAllowingStateLoss;
     private static volatile Method sTxCommit;
+
+    private static volatile Class<?> sAgentClass;
+    private static volatile Field sAgentIsGalleryField;
+    private static volatile Field sAgentFeedField;
+    private static volatile Field sAgentItemsField;
+    private static volatile Class<?> sFeedClass;
+    private static volatile Method sFeedCountMethod;
+    private static volatile Method sFeedGetMethod;
+    private static volatile Class<?> sSubmissionClass;
+    private static volatile Constructor<?> sCardItemCtor;
 
     private CommentScrollMemory() {
     }
@@ -304,6 +316,67 @@ public final class CommentScrollMemory {
         }
     }
 
+    /**
+     * Synchronously populates {@code Loa/a;.b} for {@code CommentActivity}'s post pager
+     * ({@code Loa/e;.R()} where {@code !this.l}) when {@code this.j} already has items in memory.
+     * Prevents {@code ViewPager.setCurrentItem(w1)} in {@code CommentActivity.onCreate()} from
+     * seeing an empty adapter and briefly rendering Post #0 before jumping to {@code w1}.
+     *
+     * @return {@code true} if at least one submission card item was populated; {@code false} to
+     *         fall back to Joey's original async {@code Lsa/b;} initialization.
+     */
+    public static boolean populateFeedSync(Object agent) {
+        try {
+            if (agent == null) return false;
+            resolveAgentFields(agent);
+            Field isGalleryField = sAgentIsGalleryField;
+            Field feedField = sAgentFeedField;
+            Field itemsField = sAgentItemsField;
+            if (isGalleryField == null || feedField == null || itemsField == null) return false;
+            if (isGalleryField.getBoolean(agent)) return false;
+
+            Object feed = feedField.get(agent);
+            if (feed == null) return false;
+
+            resolveFeedMethods(feed);
+            Method countMethod = sFeedCountMethod;
+            Method getMethod = sFeedGetMethod;
+            if (countMethod == null || getMethod == null) return false;
+
+            resolveFeedItemTypes();
+            Class<?> submissionClass = sSubmissionClass;
+            Constructor<?> cardItemCtor = sCardItemCtor;
+            if (submissionClass == null || cardItemCtor == null) return false;
+
+            Object countObj = countMethod.invoke(feed);
+            if (!(countObj instanceof Integer)) return false;
+            int count = (Integer) countObj;
+            if (count <= 0) return false;
+
+            ArrayList<Object> list = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                Object item = getMethod.invoke(feed, i);
+                if (submissionClass.isInstance(item)) {
+                    list.add(cardItemCtor.newInstance(item));
+                }
+            }
+            if (list.isEmpty()) return false;
+
+            itemsField.set(agent, list);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static void setFeedTypesForTest(Class<?> submissionClass, Constructor<?> cardItemCtor) {
+        sSubmissionClass = submissionClass;
+        if (cardItemCtor != null) {
+            cardItemCtor.setAccessible(true);
+        }
+        sCardItemCtor = cardItemCtor;
+    }
+
     static int positionCountForTest() {
         synchronized (POSITIONS) {
             return POSITIONS.size();
@@ -344,6 +417,15 @@ public final class CommentScrollMemory {
         sTxCommitNowAllowingStateLoss = null;
         sTxCommitAllowingStateLoss = null;
         sTxCommit = null;
+        sAgentClass = null;
+        sAgentIsGalleryField = null;
+        sAgentFeedField = null;
+        sAgentItemsField = null;
+        sFeedClass = null;
+        sFeedCountMethod = null;
+        sFeedGetMethod = null;
+        sSubmissionClass = null;
+        sCardItemCtor = null;
     }
 
     private static String submissionId(Object submission) {
@@ -463,6 +545,42 @@ public final class CommentScrollMemory {
                 commit.invoke(tx);
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    private static void resolveAgentFields(Object agent) {
+        Class<?> type = agent.getClass();
+        if (sAgentClass == type) return;
+        sAgentIsGalleryField = findField(type, "l");
+        sAgentFeedField = findField(type, "j");
+        sAgentItemsField = findField(type, "b");
+        sAgentClass = type;
+    }
+
+    private static void resolveFeedMethods(Object feed) {
+        Class<?> type = feed.getClass();
+        Method count = sFeedCountMethod;
+        Method get = sFeedGetMethod;
+        if (sFeedClass == type
+                || (count != null && count.getDeclaringClass().isAssignableFrom(type)
+                && get != null && get.getDeclaringClass().isAssignableFrom(type))) {
+            return;
+        }
+        sFeedCountMethod = findMethod(type, "K");
+        sFeedGetMethod = findMethod(type, "h", int.class);
+        sFeedClass = type;
+    }
+
+    private static void resolveFeedItemTypes() {
+        if (sSubmissionClass != null && sCardItemCtor != null) return;
+        try {
+            Class<?> subCls = Class.forName("net.dean.jraw.models.Submission");
+            Class<?> cardCls = Class.forName("jb.a");
+            Constructor<?> ctor = cardCls.getDeclaredConstructor(subCls);
+            ctor.setAccessible(true);
+            sSubmissionClass = subCls;
+            sCardItemCtor = ctor;
+        } catch (Throwable ignored) {
         }
     }
 
