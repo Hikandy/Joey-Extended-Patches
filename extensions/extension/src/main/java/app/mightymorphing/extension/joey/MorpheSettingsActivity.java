@@ -215,6 +215,22 @@ public final class MorpheSettingsActivity extends Activity {
                     (button, checked) -> MorpheSettings.saveUndelete(activity, checked)));
             column.addView(removed);
         }
+        if (MorpheSettings.batteryControls()) {
+            LinearLayout battery = new LinearLayout(activity);
+            battery.setOrientation(LinearLayout.VERTICAL);
+            applyCardContainer(battery, activity, density);
+            battery.setLayoutParams(cardLayoutParams(activity, density));
+            battery.addView(sectionTitle(activity, "Battery"));
+            battery.addView(toggleRow(activity, "Skip muted feed audio",
+                    "Don't download or decode audio while inline feed videos are muted (brief rebuffer on inline unmute)",
+                    MutedFeedAudio.isEnabled(activity),
+                    (btn, checked) -> MutedFeedAudio.setEnabled(activity, checked)));
+            battery.addView(toggleRow(activity, "16-bit feed thumbnails (RGB_565)",
+                    "Cuts JPEG feed thumbnail memory in half (may show faint banding on smooth gradients)",
+                    FeedBitmapOptimizer.isEnabled(activity),
+                    (btn, checked) -> FeedBitmapOptimizer.setEnabled(activity, checked)));
+            column.addView(battery);
+        }
         if (MorpheSettings.mediaEnhancementControls()) {
             // Shared by Modern UI and Media enhancements, and live in both looks.
             LinearLayout media = new LinearLayout(activity);
@@ -311,7 +327,7 @@ public final class MorpheSettingsActivity extends Activity {
                     LinkAndRandomFixes.sanitizeShareLinks(activity),
                     (btn, checked) -> LinkAndRandomFixes.saveSanitizeShareLinks(activity, checked)));
             linksAndUsers.addView(toggleRow(activity, "New-account warning badge",
-                    "Show a NEW badge next to Reddit accounts under 30 days old",
+                    "Show an inline \uD83D\uDC76 baby face emoji next to Reddit accounts under 30 days old",
                     UserBadges.isNewAccountBadgeEnabled(activity),
                     (btn, checked) -> UserBadges.setNewAccountBadgeEnabled(activity, checked)));
             int tagCount = UserBadges.getTagCount(activity);
@@ -319,6 +335,41 @@ public final class MorpheSettingsActivity extends Activity {
                     tagCount + (tagCount == 1 ? " tag saved" : " tags saved"),
                     () -> UserBadges.showTagManager(activity)));
             column.addView(linksAndUsers);
+
+            LinearLayout animations = new LinearLayout(activity);
+            animations.setOrientation(LinearLayout.VERTICAL);
+            applyCardContainer(animations, activity, density);
+            animations.setLayoutParams(cardLayoutParams(activity, density));
+            animations.addView(sectionTitle(activity, "Animations"));
+            animations.addView(toggleRow(activity, "Elastic stretch overscroll",
+                    "Smooth rubber-band stretch at list edges instead of the legacy glow",
+                    ScrollAnimations.isStretchOverscrollEnabled(activity),
+                    (btn, checked) -> ScrollAnimations.setStretchOverscrollEnabled(activity, checked)));
+            animations.addView(toggleRow(activity, "Photo zoom-from-thumbnail",
+                    "Zoom photos and albums open from the tapped thumbnail (skipped for videos)",
+                    MediaMotion.isMediaZoomEnabled(activity),
+                    (btn, checked) -> MediaMotion.setMediaZoomEnabled(activity, checked)));
+            animations.addView(toggleRow(activity, "Spring swipe-to-dismiss",
+                    "Progressive shrink, rounded corners, and spring physics when dismissing albums",
+                    MediaMotion.isSpringDismissEnabled(activity),
+                    (btn, checked) -> MediaMotion.setSpringDismissEnabled(activity, checked)));
+            animations.addView(toggleRow(activity, "Rolling vote counter",
+                    "Subtle odometer roll when upvoting or downvoting posts and comments",
+                    MicroAnimations.isVoteRollEnabled(activity),
+                    (btn, checked) -> MicroAnimations.setVoteRollEnabled(activity, checked)));
+            animations.addView(toggleRow(activity, "Smooth comment collapse",
+                    "Crisp, responsive collapse and expand animations on comment threads",
+                    ScrollAnimations.isCommentCollapseEnabled(activity),
+                    (btn, checked) -> ScrollAnimations.setCommentCollapseEnabled(activity, checked)));
+            animations.addView(toggleRow(activity, "Spring dialogs & jump FABs",
+                    "Tactile spring entrances for Morphe dialogs and pulses on comment jump buttons",
+                    MicroAnimations.isSpringUiEnabled(activity),
+                    (btn, checked) -> MicroAnimations.setSpringUiEnabled(activity, checked)));
+            animations.addView(toggleRow(activity, "Shimmer loading placeholders",
+                    "Subtle animated shimmer while images load from the network",
+                    ScrollAnimations.isShimmerLoadingEnabled(activity),
+                    (btn, checked) -> ScrollAnimations.setShimmerLoadingEnabled(activity, checked)));
+            column.addView(animations);
         }
         if (MorpheSettings.modernUiControls()) {
             LinearLayout themeCard = new LinearLayout(activity);

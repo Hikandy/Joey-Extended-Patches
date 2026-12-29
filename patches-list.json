@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "patches": [
     {
       "name": "Arctic Shift restore",
@@ -82,7 +82,7 @@
     },
     {
       "name": "Battery efficiency",
-      "description": "Stops background ad SDK initializers (AppLovin, Meta Audience Network, AdMob), Firebase/GMS analytics, DataTransport job scheduling, Crashlytics data collection and breadcrumb/key logging, Remote Config listeners/fetches, per-request analytics regex matching, Play Billing reconnects and pause checks, PiracyChecker, and the defunct Gfycat SDK; enforces battery-not-low constraints on Mail/Track WorkManager polling and skips Track polling when no posts are tracked; tightens ExoPlayer feed video buffering (5 s min / 15 s max), pauses/releases feed video immediately on screen-off or background, and unbinds the :filedownloader process after downloads finish.",
+      "description": "Stops background ad SDK initializers/providers (AppLovin, Meta Audience Network, AdMob), Firebase/GMS analytics, DataTransport job scheduling/services, Crashlytics data collection and breadcrumb/key logging, Remote Config listeners/fetches, per-request analytics regex matching, Play Billing reconnects and pause checks, PiracyChecker, and the defunct Gfycat SDK; skips Boot/WorkManager spin-up when mail checks and tracked posts are idle; enforces battery-not-low constraints on Mail/Track WorkManager polling; tightens ExoPlayer feed video buffering (5 s min / 15 s max), pauses/releases feed video immediately on screen-off or background, evicts idle OkHttp pools (including JRAW and YouTube), and unbinds the :filedownloader process after downloads finish. Also adds opt-in Battery toggles in Morphe Settings to skip muted feed audio and use 16-bit RGB_565 feed thumbnails.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -292,7 +292,7 @@
     },
     {
       "name": "Media and tweaks",
-      "description": "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, horizontal video/GIF scrubbing, batch album 'Download all', fast multi-thread video downloads, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Also adds RES-style user tags and new-account warning badges, share/copy link tracking-parameter stripping, escaped Markdown/URL and Streamable preview fixes, working r/random & r/randnsfw, turns off Joey's first-run tips, opens the keyboard automatically for homepage and comment search, paginates subreddit search to 25 results per page with a 'Load 25 more' button, and adds subreddit suffix filters with filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Options can be switched off in Joey Settings - Morphe Settings.",
+      "description": "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, horizontal video/GIF scrubbing, batch album 'Download all', fast multi-thread video downloads, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Also adds RES-style user tags and inline baby face (👶) new-account badges, share/copy link tracking-parameter stripping, escaped Markdown/URL and Streamable preview fixes, working r/random & r/randnsfw, smooth animations (elastic stretch overscroll, photo zoom-from-thumbnail, spring swipe-to-dismiss, rolling vote counter, crisp comment collapse, spring dialogs & jump FABs, shimmer loading placeholders), turns off Joey's first-run tips, opens the keyboard automatically for homepage and comment search, paginates subreddit search to 25 results per page with a 'Load 25 more' button, and adds subreddit suffix filters with filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Options can be switched off in Joey Settings - Morphe Settings.",
       "default": true,
       "category": null,
       "compatiblePackages": [

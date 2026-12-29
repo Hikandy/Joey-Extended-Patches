@@ -396,6 +396,7 @@ final class MorpheDialog {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(card(activity)));
         }
         dialog.show();
+        MicroAnimations.animateDialogIn(dialog, content);
         place(activity, dialog, maxDp);
         if (dialog.getWindow() != null) {
             dialog.getWindow().getDecorView().post(() -> place(activity, dialog, maxDp));

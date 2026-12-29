@@ -5,6 +5,30 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.1.0...v2.2.0) (2026-12-29)
+
+### Battery & Startup Efficiency
+* **Disable remaining zombie SDK components (`Battery efficiency`):** Sets `android:enabled="false"` on residual AdMob/Meta/AppLovin init providers (`MobileAdsInitProvider`, `AudienceNetworkContentProvider`, `AppLovinInitProvider`) and zombie services (`AppKilledService`, `FullscreenAdService`, `TransportBackendDiscovery`). Leaves `FirebaseInitProvider` and `ComponentDiscoveryService` enabled to preserve Remote Config defaults and Crashlytics safety.
+* **Skip idle boot/resume WorkManager spin-up (`Battery efficiency`):** Gates `BootBroadCastReceiver.c()` so Mail and Track WorkManager schedulers are skipped on boot and `MyApplication.onActivityResumed()` when mail checks and tracked posts are both inactive (fails open on error).
+* **Evict all idle OkHttp pools on background (`Battery efficiency`):** Extends `BatteryCleanup.onHomeStopped` to evict idle connections across Joey's main client (`zd.r1.a`), JRAW's separate OkHttp pool (`e9.c.o -> k -> a`), and `YouTubePlayer.sYtOkHttpClient` with pool-identity deduplication and cached reflection handles.
+* **Skip muted feed audio (`Battery efficiency`, opt-in, default OFF):** Toggle under *Morphe Settings → Battery* disables ExoPlayer audio track selection on muted inline feed videos (scoped strictly to feed activities; immediately re-enables audio before unmuting).
+* **16-bit feed thumbnails (`Battery efficiency`, opt-in, default OFF):** Toggle under *Morphe Settings → Battery* decodes opaque JPEG feed thumbnails (≤ 1600 px, non-fullscreen) in `RGB_565` to cut bitmap memory in half while enforcing `ARGB_8888` on PNG/WebP/GIF/oversized images and fullscreen viewers.
+
+### Visual Polish & Badges
+* **Inline `👶` new-account badge (`Media and tweaks`):** Replaces the colored `NEW · Xd` text pill with a clean inline baby face emoji (`👶`) next to Reddit accounts under 30 days old (profile subtitle and tag editor show `👶 <age detail>` without a pill box; RES custom user tags remain colored pills).
+
+### Smooth Animations (*Morphe Settings → Animations*, default ON)
+All animations run on GPU/RenderThread properties with zero polling loops, respect `ANIMATOR_DURATION_SCALE > 0` and Power Save mode, and clean up immediately on detach.
+* **Elastic stretch overscroll:** Rubber-band vertical `scaleY` stretch at `RecyclerView` edges replacing the legacy semicircular glow (suppresses Android 12+ double-stretch).
+* **Photo zoom-from-thumbnail:** Smooth shared-element zoom entrance/exit from the tapped thumbnail in `PhotoViewer` and `BaseAlbumActivity` (skipped automatically for videos to avoid `TextureView` flicker).
+* **Spring swipe-to-dismiss:** Velocity-preserving damped harmonic spring snap-back and dismiss with progressive shrinking (`1.0 → 0.88`) and rounded corners (`0 → 24 dp`) in `ViewerDock`.
+* **Rolling vote counter:** Odometer-style rolling score transition triggered only on user post/comment upvote and downvote clicks (never on `RecyclerView` bind/scroll).
+* **Smooth comment collapse:** Caps Joey's comment `ItemAnimator` durations to ≤ 160 ms for crisp, responsive thread collapse and expand transitions.
+* **Spring dialogs & jump FABs:** Tactile spring entrance animations for `MorpheDialog` popups and directional tap pulses on comment jump, navigator, and reply FABs.
+* **Shimmer loading placeholders:** Subtle `LinearGradient` shimmer on network image misses (capped at 6 repeats, skipped on cache hits, tiny icons, and fullscreen viewers).
+
+---
+
 ## [2.1.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.0.0...v2.1.0) (2026-12-29)
 
 ### New Features
