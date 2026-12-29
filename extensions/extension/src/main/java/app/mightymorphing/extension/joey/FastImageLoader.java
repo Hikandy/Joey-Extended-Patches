@@ -16,7 +16,9 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -41,12 +43,19 @@ public final class FastImageLoader {
     private static final int STREAM_BUFFER_BYTES = 32 * 1024;
     private static final int MAX_CHUNK_RETRIES = 2;
     private static final int MAX_NO_RANGE_HOSTS = 64;
+    private static final int MAX_RECENT_LOADS = 64;
     private static final long STALE_PART_AGE_MS = 5L * 60L * 1000L;
     private static final String ALLOWED_URI_CHARS = "@#&=*+-_.,:!?()/~'%";
     private static final String PART_PREFIX = "morphe_img_";
     private static final String PART_SUFFIX = ".part";
 
     private static final Set<String> sNoRangeHosts = ConcurrentHashMap.newKeySet();
+    private static final Map<String, LoadInfo> sRecentLoads = new LinkedHashMap<String, LoadInfo>(32, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, LoadInfo> eldest) {
+            return size() > MAX_RECENT_LOADS;
+        }
+    };
     private static final AtomicBoolean sStaleCleaned = new AtomicBoolean(false);
     private static final AtomicLong sTaskSeq = new AtomicLong(0);
 
@@ -76,9 +85,56 @@ public final class FastImageLoader {
         int threads = MorpheSettings.imageDownloadThreads(context);
         File tempDir = resolveTempDir(context);
         try {
-            return fetchStream(transport, encodedUrl, threads, tempDir);
+            return fetchStream(transport, imageUri, encodedUrl, threads, tempDir);
         } catch (IllegalArgumentException badUrl) {
             return null;
+        }
+    }
+
+    static LoadInfo recentLoadInfo(String url) {
+        if (url == null || url.isEmpty()) return null;
+        synchronized (sRecentLoads) {
+            LoadInfo info = sRecentLoads.get(url);
+            if (info != null) return info;
+            String encoded = encodeUri(url);
+            if (!encoded.equals(url)) return sRecentLoads.get(encoded);
+            return null;
+        }
+    }
+
+    static void recordLoadInfo(String rawUrl, String finalUrl, LoadInfo info) {
+        if (info == null) return;
+        synchronized (sRecentLoads) {
+            if (rawUrl != null && !rawUrl.isEmpty()) sRecentLoads.put(rawUrl, info);
+            if (finalUrl != null && !finalUrl.isEmpty() && !finalUrl.equals(rawUrl)) {
+                sRecentLoads.put(finalUrl, info);
+            }
+        }
+    }
+
+    static String normalizeProtocol(String proto) {
+        if (proto == null || proto.trim().isEmpty()) return null;
+        String lower = proto.trim().toLowerCase(Locale.US);
+        if ("h2".equals(lower) || "h2_prior_knowledge".equals(lower) || "http/2".equals(lower)) {
+            return "HTTP/2";
+        }
+        if ("http/1.1".equals(lower) || "http_1_1".equals(lower)) return "HTTP/1.1";
+        if ("http/1.0".equals(lower) || "http_1_0".equals(lower)) return "HTTP/1.0";
+        if ("quic".equals(lower) || "h3".equals(lower)) return "HTTP/3";
+        return proto.trim().toUpperCase(Locale.US);
+    }
+
+    static final class LoadInfo {
+        final long elapsedMs;
+        final long bytes;
+        final int chunks;
+        final String protocol;
+
+        LoadInfo(long elapsedMs, long bytes, int chunks, String protocol) {
+            this.elapsedMs = Math.max(0L, elapsedMs);
+            this.bytes = Math.max(0L, bytes);
+            this.chunks = Math.max(1, chunks);
+            this.protocol = protocol;
         }
     }
 
@@ -92,6 +148,12 @@ public final class FastImageLoader {
 
     static InputStream fetchStream(Transport transport, String url, int requestedThreads, File tempDir)
             throws IOException {
+        return fetchStream(transport, url, url, requestedThreads, tempDir);
+    }
+
+    static InputStream fetchStream(Transport transport, String rawUrl, String url, int requestedThreads, File tempDir)
+            throws IOException {
+        long startMs = System.currentTimeMillis();
         HttpResponseHandle resp0 = transport.execute(url, null, false);
         int code;
         try {
@@ -115,7 +177,7 @@ public final class FastImageLoader {
 
         int chunks = computeChunkCount(contentLength, requestedThreads, acceptRanges, contentEncoding, hostBlocked);
         if (chunks <= 1) {
-            return singleStream(resp0, contentLength);
+            return singleStream(resp0, contentLength, rawUrl, finalUrl, startMs);
         }
 
         cleanStalePartsOnce(tempDir);
@@ -135,11 +197,11 @@ public final class FastImageLoader {
             safeCloseChannel(channel);
             safeCloseCloseable(raf);
             safeDelete(tmpFile);
-            return singleStream(resp0, contentLength);
+            return singleStream(resp0, contentLength, rawUrl, finalUrl, startMs);
         }
 
         ChunkedImageStream stream = new ChunkedImageStream(
-                transport, finalUrl, contentLength, ranges, resp0, tmpFile, raf, channel);
+                transport, rawUrl, finalUrl, contentLength, ranges, resp0, tmpFile, raf, channel, startMs);
         stream.start(getChunkExecutor());
         return stream;
     }
@@ -198,10 +260,12 @@ public final class FastImageLoader {
         }
     }
 
-    private static InputStream singleStream(HttpResponseHandle resp, long contentLength) {
+    private static InputStream singleStream(HttpResponseHandle resp, long contentLength,
+                                            String rawUrl, String finalUrl, long startMs) {
         int available = (int) Math.max(0L, Math.min(contentLength, Integer.MAX_VALUE));
         return new SizedResponseStream(
-                new BufferedInputStream(resp.byteStream(), STREAM_BUFFER_BYTES), resp, available);
+                new BufferedInputStream(resp.byteStream(), STREAM_BUFFER_BYTES),
+                resp, available, rawUrl, finalUrl, startMs);
     }
 
     private static boolean isHttpUrl(String url) {
@@ -363,6 +427,10 @@ public final class FastImageLoader {
 
         String header(String name);
 
+        default String protocol() {
+            return null;
+        }
+
         InputStream byteStream();
 
         void cancel();
@@ -374,12 +442,29 @@ public final class FastImageLoader {
         private final InputStream in;
         private final HttpResponseHandle handle;
         private final int totalLength;
+        private final String rawUrl;
+        private final String finalUrl;
+        private final long startMs;
         private final AtomicBoolean closed = new AtomicBoolean(false);
+        private final AtomicBoolean statsRecorded = new AtomicBoolean(false);
+        private long bytesRead;
 
-        SizedResponseStream(InputStream in, HttpResponseHandle handle, int totalLength) {
+        SizedResponseStream(InputStream in, HttpResponseHandle handle, int totalLength,
+                            String rawUrl, String finalUrl, long startMs) {
             this.in = in;
             this.handle = handle;
             this.totalLength = totalLength;
+            this.rawUrl = rawUrl;
+            this.finalUrl = finalUrl;
+            this.startMs = startMs;
+        }
+
+        private void recordStatsIfNeeded() {
+            if (bytesRead <= 0L) return;
+            if (!statsRecorded.compareAndSet(false, true)) return;
+            long elapsed = System.currentTimeMillis() - startMs;
+            String proto = normalizeProtocol(handle.protocol());
+            recordLoadInfo(rawUrl, finalUrl, new LoadInfo(elapsed, bytesRead, 1, proto));
         }
 
         @Override
@@ -389,23 +474,32 @@ public final class FastImageLoader {
 
         @Override
         public int read() throws IOException {
-            return in.read();
+            int v = in.read();
+            if (v == -1) recordStatsIfNeeded();
+            else bytesRead++;
+            return v;
         }
 
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
-            return in.read(b, off, len);
+            int n = in.read(b, off, len);
+            if (n == -1) recordStatsIfNeeded();
+            else if (n > 0) bytesRead += n;
+            return n;
         }
 
         @Override
         public long skip(long n) throws IOException {
-            return in.skip(n);
+            long skipped = in.skip(n);
+            if (skipped > 0L) bytesRead += skipped;
+            return skipped;
         }
 
         @Override
         public void close() throws IOException {
             if (!closed.compareAndSet(false, true)) return;
             try {
+                recordStatsIfNeeded();
                 in.close();
             } finally {
                 safeClose(handle);
@@ -439,7 +533,9 @@ public final class FastImageLoader {
 
     private static final class ChunkedImageStream extends InputStream {
         private final Transport transport;
+        private final String rawUrl;
         private final String finalUrl;
+        private final long startMs;
         private final long totalBytes;
         private final long[][] ranges;
         private final long[] written;
@@ -450,6 +546,7 @@ public final class FastImageLoader {
         private final Object monitor = new Object();
         private final AtomicInteger openRefs;
         private final AtomicBoolean streamClosed = new AtomicBoolean(false);
+        private final AtomicBoolean statsRecorded = new AtomicBoolean(false);
 
         private volatile boolean closed;
         private volatile boolean failed;
@@ -459,10 +556,13 @@ public final class FastImageLoader {
         private int curChunk;
         private final byte[] singleByte = new byte[1];
 
-        ChunkedImageStream(Transport transport, String finalUrl, long totalBytes, long[][] ranges,
-                           HttpResponseHandle resp0, File tmpFile, RandomAccessFile raf, FileChannel channel) {
+        ChunkedImageStream(Transport transport, String rawUrl, String finalUrl, long totalBytes, long[][] ranges,
+                           HttpResponseHandle resp0, File tmpFile, RandomAccessFile raf, FileChannel channel,
+                           long startMs) {
             this.transport = transport;
+            this.rawUrl = rawUrl;
             this.finalUrl = finalUrl;
+            this.startMs = startMs;
             this.totalBytes = totalBytes;
             this.ranges = ranges;
             this.written = new long[ranges.length];
@@ -472,6 +572,12 @@ public final class FastImageLoader {
             this.raf = raf;
             this.channel = channel;
             this.openRefs = new AtomicInteger(1 + ranges.length);
+        }
+
+        private void recordCompletedStats() {
+            if (!statsRecorded.compareAndSet(false, true)) return;
+            long elapsed = System.currentTimeMillis() - startMs;
+            recordLoadInfo(rawUrl, finalUrl, new LoadInfo(elapsed, totalBytes, ranges.length, "HTTP/1.1"));
         }
 
         void start(ThreadPoolExecutor executor) {
@@ -740,7 +846,10 @@ public final class FastImageLoader {
                             throw firstError != null ? firstError : new IOException("Chunked download failed");
                         }
                         if (closed) return -1;
-                        if (readPos >= totalBytes) return -1;
+                        if (readPos >= totalBytes) {
+                            recordCompletedStats();
+                            return -1;
+                        }
                         while (curChunk < ranges.length && readPos > ranges[curChunk][1]) {
                             curChunk++;
                         }
@@ -769,9 +878,12 @@ public final class FastImageLoader {
                     releaseRef();
                 }
                 if (n > 0) {
+                    boolean done;
                     synchronized (monitor) {
                         readPos += n;
+                        done = readPos >= totalBytes;
                     }
+                    if (done) recordCompletedStats();
                     return n;
                 }
                 if (n < 0) {
@@ -827,6 +939,7 @@ public final class FastImageLoader {
         private final Method mExecute;
         private final Method mCancel;
         private final Method mCode;
+        private final Method mProtocol;
         private final Method mRespHeader;
         private final Method mRespRequest;
         private final Method mReqUrl;
@@ -883,6 +996,7 @@ public final class FastImageLoader {
             this.mExecute = callClass.getMethod("execute");
             this.mCancel = callClass.getMethod("cancel");
             this.mCode = respClass.getMethod("code");
+            this.mProtocol = respClass.getMethod("protocol");
             this.mRespHeader = respClass.getMethod("header", String.class);
             this.mRespRequest = respClass.getMethod("request");
             this.mReqUrl = reqClass.getMethod("url");
@@ -977,6 +1091,7 @@ public final class FastImageLoader {
             private final Object resp;
             private final Object body;
             private final int code;
+            private final String protocol;
             private final String finalUrl;
             private final long contentLength;
 
@@ -984,6 +1099,8 @@ public final class FastImageLoader {
                 this.call = call;
                 this.resp = resp;
                 this.code = (Integer) mCode.invoke(resp);
+                Object proto = mProtocol.invoke(resp);
+                this.protocol = proto != null ? proto.toString() : null;
                 Object req = mRespRequest.invoke(resp);
                 Object httpUrl = req != null ? mReqUrl.invoke(req) : null;
                 this.finalUrl = httpUrl != null ? httpUrl.toString() : null;
@@ -1013,6 +1130,11 @@ public final class FastImageLoader {
                 } catch (Throwable ignored) {
                     return null;
                 }
+            }
+
+            @Override
+            public String protocol() {
+                return protocol;
             }
 
             @Override

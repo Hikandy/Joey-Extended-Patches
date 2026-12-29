@@ -292,7 +292,7 @@
     },
     {
       "name": "Media and tweaks",
-      "description": "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, and OkHttp3 HTTP/2 + multi-thread chunked image downloads. Also turns off Joey's first-run tips, opens the keyboard automatically for homepage and comment search, loads full subreddit search results, and adds subreddit suffix filters with filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
+      "description": "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and an image metadata badge with full details. Also turns off Joey's first-run tips, opens the keyboard automatically for homepage and comment search, loads full subreddit search results, and adds subreddit suffix filters with filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
       "default": true,
       "category": null,
       "compatiblePackages": [

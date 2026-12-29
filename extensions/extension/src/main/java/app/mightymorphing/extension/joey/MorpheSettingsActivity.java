@@ -240,6 +240,10 @@ public final class MorpheSettingsActivity extends Activity {
                     ModernUi.imgurViewer(activity),
                     (btn, checked) -> ModernUi.setImgurViewer(activity, checked)));
             media.addView(imageDownloadThreadsRow(activity));
+            media.addView(toggleRow(activity, "Image info badge",
+                    "Show resolution, file size and format on photos (tap badge for details)",
+                    MorpheSettings.imageMetadataBadge(activity),
+                    (btn, checked) -> MorpheSettings.saveImageMetadataBadge(activity, checked)));
             column.addView(media);
         }
         if (MorpheSettings.modernUiControls()) {

@@ -206,6 +206,14 @@ public final class ViewerDock {
             dock.page = page;
             dock.videoView = find(page, "videoView");
         }
+        View foundBadge = ImageMetadata.badgeOf(page);
+        if (foundBadge != dock.metaBadge || (dock.metaBadge != null && !dock.metaBadge.isAttachedToWindow())) {
+            dock.metaBadge = foundBadge;
+            layoutChanged = true;
+        }
+        if (dock.metaBadge != null && layoutChanged) {
+            ImageMetadata.positionBadge(activity, page, dock.metaBadge, isAlbum);
+        }
         View video = dock.videoView;
         boolean videoOpen = video instanceof ViewGroup && video.getVisibility() == View.VISIBLE;
         boolean videoStateChanged = videoOpen != dock.videoOpen;
@@ -259,6 +267,7 @@ public final class ViewerDock {
             hold(dock.shell);
             hold(dock.shade);
             hold(dock.back);
+            hold(dock.metaBadge);
         }
         if (!isAlbum && dock.shown && !dock.fading && !dock.waiting && videoOpen) {
             long now = android.os.SystemClock.uptimeMillis();
@@ -272,6 +281,7 @@ public final class ViewerDock {
             conceal(dock.playback);
             conceal(dock.shade);
             conceal(dock.back);
+            conceal(dock.metaBadge);
         }
         return moved;
     }
@@ -578,6 +588,7 @@ public final class ViewerDock {
         View shade;
         View shadeHost;
         View back;
+        View metaBadge;
         View toolbar;
         int row;
         boolean gesturesApplied;
@@ -602,6 +613,7 @@ public final class ViewerDock {
          */
         boolean fastCheck(View currentPage) {
             if (page != currentPage || !gesturesApplied) return false;
+            if (ImageMetadata.badgeOf(currentPage) != metaBadge) return false;
             if (videoView != null && !videoView.isAttachedToWindow()) return false;
             boolean open = videoView instanceof ViewGroup && videoView.getVisibility() == View.VISIBLE;
             if (open != videoOpen) return false;
@@ -632,7 +644,7 @@ public final class ViewerDock {
             }
             if (!fading) {
                 if (shown) {
-                    if (!isPlanted(shade) || !isPlanted(back)) return false;
+                    if (!isPlanted(shade) || !isPlanted(back) || !isPlanted(metaBadge)) return false;
                     if (!isAlbum && !waiting && open) {
                         long now = android.os.SystemClock.uptimeMillis();
                         if (now - lastPlayCheck >= PLAY_POLL_MS) {
@@ -641,7 +653,8 @@ public final class ViewerDock {
                     }
                 } else {
                     if (!isConcealed(actions) || !isConcealed(playback)
-                            || !isConcealed(shade) || !isConcealed(back)) return false;
+                            || !isConcealed(shade) || !isConcealed(back)
+                            || !isConcealed(metaBadge)) return false;
                 }
             }
             return true;
@@ -660,6 +673,7 @@ public final class ViewerDock {
             reveal(actions);
             reveal(playback);
             reveal(back);
+            reveal(metaBadge);
             schedule();
         }
 
@@ -669,7 +683,7 @@ public final class ViewerDock {
             waiting = false;
             fading = true;
             activity.getWindow().getDecorView().removeCallbacks(this);
-            fade(shade, actions, playback, back);
+            fade(shade, actions, playback, back, metaBadge);
         }
 
         void schedule() {
@@ -727,7 +741,7 @@ public final class ViewerDock {
         }
 
         boolean onChrome(MotionEvent event) {
-            return hits(actions, event) || hits(playback, event) || hits(back, event);
+            return hits(actions, event) || hits(playback, event) || hits(back, event) || hits(metaBadge, event);
         }
 
         private boolean hits(View view, MotionEvent event) {

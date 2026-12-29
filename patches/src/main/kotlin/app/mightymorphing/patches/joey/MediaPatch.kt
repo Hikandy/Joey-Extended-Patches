@@ -24,6 +24,7 @@ private const val ALBUM = "Lapp/mightymorphing/extension/joey/AlbumChrome;"
 private const val SUPER_ZOOM = "Lapp/mightymorphing/extension/joey/SuperZoom;"
 private const val IMGUR = "Lapp/mightymorphing/extension/joey/ImgurViewer;"
 private const val IMAGE_LOADER = "Lapp/mightymorphing/extension/joey/FastImageLoader;"
+private const val IMAGE_METADATA = "Lapp/mightymorphing/extension/joey/ImageMetadata;"
 private const val SUBREDDIT_SEARCH = "Lapp/mightymorphing/extension/joey/SubredditSearch;"
 
 private val mediaResources = resourcePatch {
@@ -188,6 +189,27 @@ internal val mediaHooksPatch = bytecodePatch {
             0,
             """
             invoke-static {p0}, $SUPER_ZOOM->onReady(Landroid/view/View;)V
+            invoke-static {p0}, $IMAGE_METADATA->onImageReady(Landroid/view/View;)V
+            """,
+        )
+
+        val photoReady = Fingerprint(
+            definingClass = "Lja/v\$a;",
+            name = "run",
+            returnType = "V",
+            parameters = emptyList(),
+        ).method
+        // Insert right after Lzd/w;.m(File) check (before tiling branch at Lzd/c0;.a) so BOTH
+        // tiled (> 2048px) and non-tiled (<= 2048px) images get the metadata badge.
+        val boundsIndex = photoReady.indexOfReference("Lzd/c0;->a(Ljava/io/File;)[I")
+        photoReady.insertAt(
+            boundsIndex,
+            """
+            iget-object v4, p0, Lja/v${'$'}a;->d:Lja/v;
+            invoke-static {v4}, Lja/v;->k0(Lja/v;)Lcom/davemorrissey/labs/subscaleview/SubsamplingScaleImageView;
+            move-result-object v4
+            iget-object v6, p0, Lja/v${'$'}a;->c:Ljava/lang/String;
+            invoke-static {v4, v6, v1}, $IMAGE_METADATA->attach(Landroid/view/View;Ljava/lang/String;Ljava/io/File;)V
             """,
         )
 
@@ -400,7 +422,7 @@ internal val subredditSearchHooksPatch = bytecodePatch(
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
     description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
-        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, and OkHttp3 HTTP/2 + multi-thread chunked image downloads. Also turns off " +
+        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and an image metadata badge with full details. Also turns off " +
         "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, loads full subreddit search results, and adds subreddit suffix filters with " +
         "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
     default = true,
