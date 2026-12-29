@@ -5,6 +5,23 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.1.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.0.0...v2.1.0) (2026-12-29)
+
+### New Features
+* **SponsorBlock auto-skip (`YouTube native player`):** Automatically skips sponsored segments, self-promotions, interaction reminders, and optional intros/outros in Joey's native YouTube ExoPlayer using privacy-preserving 4-char SHA-256 prefix lookups (`sponsor.ajay.app`), overlapping segment merging, 64-entry LRU + 404 negative caching, and zero custom polling timers. Toggle and pick categories under *Morphe Settings → YouTube player*.
+* **Horizontal video & GIF scrubbing (`Media and tweaks`):** Drag horizontally anywhere across videos and animated GIFs in `PhotoViewer` to seek smoothly with an adaptive drag span (15 s–90 s), translucent time/delta pill, 28 dp Predictive Back edge guard, 1.4× horizontal lock (preserving vertical swipe-to-dismiss), and automatic pause/restore. Toggle *Swipe to scrub video* under *Morphe Settings → Media*.
+* **Fast multi-thread video downloads (`Media and tweaks`):** Accelerates direct video downloads in `DownloadService` (and Reddit video/audio tracks) with parallel HTTP/1.1 `Range` chunking writing directly to file offsets via `FileChannel`, reusing the existing *Multi-thread image download* thread count (`YouTube` downloads capped at 4 threads). Includes notification Cancel handling, HTTP 429/non-Range single-stream fallback, and atomic `.fvpart` writes. Toggle *Fast multi-thread video downloads* under *Morphe Settings → Media*.
+* **Album "Download all" (`Media and tweaks`):** Batch-downloads full-resolution Reddit, Imgur, and Vgy albums via the menu item or a floating **Download all (N)** pill with progress notifications, duplicate-run guard, optional confirmation dialog, and sanitized per-album subfolders (`MediaStore` / SAF). Toggle and configure under *Morphe Settings → Media*.
+* **RES-style user tags & new-account badges (`Media and tweaks`):** Color-coded user tags (10 colors + optional note) shown as crisp pills across posts, comments, and profiles, with a tag manager in *Morphe Settings → Links & User tags* (automatically persisted and backed up via `MorpheBackup`). Also adds Apollo-style `NEW · Xd` badges for accounts under 30 days old using JRAW's already-loaded profile account first (single delayed on-demand fallback on profiles only, zero feed/comment network fetches).
+
+### Bug Fixes & Link Hygiene
+* **Sanitize share & copy links:** Strips tracking query parameters (`utm_*`, `si`, `fbclid`, `gclid`, `igsh`, `share_id`, `ref*`, `rdt*`, etc.) from shared and copied URLs while preserving functional parameters (`v`, `t`, `start`, `context`, `sort`, `q`, `#fragment`). Toggle *Sanitize share links* under *Morphe Settings → Links & User tags*.
+* **Escaped URLs & Markdown/HTML cleanup:** Repairs bogus backslash escapes (`\_`, `\-`, `\.`, `\[`, `\]`), bare `r/sub` / `u/user` hrefs, and escaped subreddit/user Markdown links in `HtmlDispaly` while leaving code blocks and `<pre>`/`<code>` untouched.
+* **Working `r/random` & `r/randnsfw`:** Replaces Joey's broken random subreddit endpoints with 30-minute cached, shuffled OAuth pools (screen-off/locked guard, no immediate back-to-back repeats).
+* **Streamable preview fix (`Inline comment media`):** Prepends `https:` to protocol-relative (`//...`) Streamable thumbnail URLs so previews load cleanly.
+
+---
+
 ## [2.0.0](https://github.com/Hikandy/Joey-Extended-Patches/compare/v1.8.34...v2.0.0) (2026-12-29)
 
 First public launch of **Joey Extended Patches** — rebranded from the personal fork of **Mighty Morphing** (by ZoomSass), with complete release history, updated tooling, and new artwork.

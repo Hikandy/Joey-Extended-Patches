@@ -158,18 +158,37 @@ public final class MorpheSettingsActivity extends Activity {
                     MorpheSettings.youtubeFeedAutoplay(activity),
                     (btn, checked) -> MorpheSettings.saveYoutubeFeedAutoplay(activity, checked));
             boolean ytEnabled = MorpheSettings.youtubeExoPlayer(activity);
+            boolean[] ytOn = { ytEnabled };
+            boolean sbEnabled = SponsorBlock.enabled(activity);
+            View ytSbCategories = actionRow(activity, "SponsorBlock categories",
+                    SponsorBlock.enabledCategoriesSummary(activity),
+                    () -> SponsorBlock.showCategoryDialog(activity));
+            View ytSponsorBlock = toggleRow(activity, "SponsorBlock auto-skip",
+                    "Skip sponsored segments, intros, and outros (4-char SHA-256 prefix lookup)",
+                    sbEnabled,
+                    (btn, checked) -> {
+                        SponsorBlock.saveEnabled(activity, checked);
+                        setRowEnabled(ytSbCategories, ytOn[0] && checked);
+                    });
             yt.addView(toggleRow(activity, "Play YouTube in ExoPlayer",
                     "Open YouTube links from posts and comments in Joey's native video player with timestamp auto-seek",
                     ytEnabled,
                     (btn, checked) -> {
+                        ytOn[0] = checked;
                         MorpheSettings.saveYoutubeExoPlayer(activity, checked);
                         setRowEnabled(ytFeedAutoplay, checked);
                         setRowEnabled(ytQuality, checked);
+                        setRowEnabled(ytSponsorBlock, checked);
+                        setRowEnabled(ytSbCategories, checked && SponsorBlock.enabled(activity));
                     }));
             setRowEnabled(ytFeedAutoplay, ytEnabled);
             setRowEnabled(ytQuality, ytEnabled);
+            setRowEnabled(ytSponsorBlock, ytEnabled);
+            setRowEnabled(ytSbCategories, ytEnabled && sbEnabled);
             yt.addView(ytFeedAutoplay);
             yt.addView(ytQuality);
+            yt.addView(ytSponsorBlock);
+            yt.addView(ytSbCategories);
             column.addView(yt);
         }
         if (MorpheSettings.apiUsageControls()) {
@@ -235,16 +254,71 @@ public final class MorpheSettingsActivity extends Activity {
                     "Deep tiled zoom (20x+) and full-sharpness tiles on photos",
                     ModernUi.superZoom(activity),
                     (btn, checked) -> ModernUi.setSuperZoom(activity, checked)));
+            media.addView(toggleRow(activity, "Swipe to scrub video",
+                    "Drag horizontally across videos and GIFs to seek smoothly",
+                    VideoScrubber.isEnabled(activity),
+                    (btn, checked) -> VideoScrubber.setEnabled(activity, checked)));
             media.addView(toggleRow(activity, "Imgur albums in viewer",
                     "Open Imgur albums and galleries inside Joey instead of the browser",
                     ModernUi.imgurViewer(activity),
                     (btn, checked) -> ModernUi.setImgurViewer(activity, checked)));
             media.addView(imageDownloadThreadsRow(activity));
+            media.addView(toggleRow(activity, "Fast multi-thread video downloads",
+                    "Parallel range downloads for direct videos (reuses thread count above; YouTube capped at 4)",
+                    FastVideoDownloader.isEnabled(activity),
+                    (btn, checked) -> FastVideoDownloader.setEnabled(activity, checked)));
+            boolean albumDlEnabled = AlbumDownloader.isEnabled(activity);
+            View albumDlPill = toggleRow(activity, "Floating \"Download all\" button",
+                    "Show a Download all pill inside album viewers",
+                    AlbumDownloader.showPill(activity),
+                    (btn, checked) -> AlbumDownloader.setShowPill(activity, checked));
+            View albumDlSubfolder = toggleRow(activity, "Album subfolder",
+                    "Save each album into its own sanitized subfolder",
+                    AlbumDownloader.useSubfolder(activity),
+                    (btn, checked) -> AlbumDownloader.setUseSubfolder(activity, checked));
+            View albumDlConfirm = toggleRow(activity, "Confirm before downloading album",
+                    "Ask before saving all items in an album",
+                    AlbumDownloader.confirmBeforeDownload(activity),
+                    (btn, checked) -> AlbumDownloader.setConfirmBeforeDownload(activity, checked));
+            setRowEnabled(albumDlPill, albumDlEnabled);
+            setRowEnabled(albumDlSubfolder, albumDlEnabled);
+            setRowEnabled(albumDlConfirm, albumDlEnabled);
+            media.addView(toggleRow(activity, "Album \"Download all\"",
+                    "Batch-download full-resolution Reddit, Imgur, and Vgy albums",
+                    albumDlEnabled,
+                    (btn, checked) -> {
+                        AlbumDownloader.setEnabled(activity, checked);
+                        setRowEnabled(albumDlPill, checked);
+                        setRowEnabled(albumDlSubfolder, checked);
+                        setRowEnabled(albumDlConfirm, checked);
+                    }));
+            media.addView(albumDlPill);
+            media.addView(albumDlSubfolder);
+            media.addView(albumDlConfirm);
             media.addView(toggleRow(activity, "Media info badge",
                     "Show resolution, size, codec and details on photos, videos and GIFs",
                     MorpheSettings.imageMetadataBadge(activity),
                     (btn, checked) -> MorpheSettings.saveImageMetadataBadge(activity, checked)));
             column.addView(media);
+
+            LinearLayout linksAndUsers = new LinearLayout(activity);
+            linksAndUsers.setOrientation(LinearLayout.VERTICAL);
+            applyCardContainer(linksAndUsers, activity, density);
+            linksAndUsers.setLayoutParams(cardLayoutParams(activity, density));
+            linksAndUsers.addView(sectionTitle(activity, "Links & User tags"));
+            linksAndUsers.addView(toggleRow(activity, "Sanitize share links",
+                    "Strip tracking parameters (utm_*, si, fbclid, igsh, etc.) when sharing or copying links",
+                    LinkAndRandomFixes.sanitizeShareLinks(activity),
+                    (btn, checked) -> LinkAndRandomFixes.saveSanitizeShareLinks(activity, checked)));
+            linksAndUsers.addView(toggleRow(activity, "New-account warning badge",
+                    "Show a NEW badge next to Reddit accounts under 30 days old",
+                    UserBadges.isNewAccountBadgeEnabled(activity),
+                    (btn, checked) -> UserBadges.setNewAccountBadgeEnabled(activity, checked)));
+            int tagCount = UserBadges.getTagCount(activity);
+            linksAndUsers.addView(actionRow(activity, "Manage user tags",
+                    tagCount + (tagCount == 1 ? " tag saved" : " tags saved"),
+                    () -> UserBadges.showTagManager(activity)));
+            column.addView(linksAndUsers);
         }
         if (MorpheSettings.modernUiControls()) {
             LinearLayout themeCard = new LinearLayout(activity);

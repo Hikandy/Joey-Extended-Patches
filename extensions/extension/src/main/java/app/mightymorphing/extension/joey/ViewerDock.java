@@ -793,6 +793,7 @@ public final class ViewerDock {
             this.gestures = new GestureDetector(activity, new GestureDetector.SimpleOnGestureListener() {
                 @Override
                 public boolean onSingleTapUp(MotionEvent event) {
+                    if (VideoScrubber.isScrubbing(activity)) return false;
                     if (album(activity)) return false;
                     Dock dock = dock();
                     if (dock != null && !dock.onChrome(event)) dock.toggle();

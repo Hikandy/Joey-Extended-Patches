@@ -160,7 +160,7 @@ final class YouTubeDownloader {
                 long[] lastUpdateMs = new long[1];
 
                 if (!plan.needsMux) {
-                    downloadChunked(stream.videoUrl, stream.userAgent, stream.videoContentLength,
+                    downloadTrack(appCtx, stream.videoUrl, stream.userAgent, stream.videoContentLength,
                             VIDEO_CHUNK_BYTES, videoTmp,
                             (done, total) -> updatePercent(appCtx, notifId, done, total, 0, 95, lastUpdateMs));
                     File outputFile = videoTmp;
@@ -172,9 +172,9 @@ final class YouTubeDownloader {
                 long estAudio = Math.max(0L, stream.audioContentLength);
                 final long finalEstVideo = estVideo;
                 final long finalEstAudio = estAudio;
-                downloadChunked(stream.videoUrl, stream.userAgent, estVideo, VIDEO_CHUNK_BYTES, videoTmp,
+                downloadTrack(appCtx, stream.videoUrl, stream.userAgent, estVideo, VIDEO_CHUNK_BYTES, videoTmp,
                         (done, total) -> updatePercent(appCtx, notifId, done, total, 0, 75, lastUpdateMs));
-                downloadChunked(stream.audioUrl, stream.userAgent, estAudio, AUDIO_CHUNK_BYTES, audioTmp,
+                downloadTrack(appCtx, stream.audioUrl, stream.userAgent, estAudio, AUDIO_CHUNK_BYTES, audioTmp,
                         (done, total) -> updatePercent(appCtx, notifId, done,
                                 total > 0L ? total : finalEstAudio, 75, 90, lastUpdateMs));
                 if (finalEstVideo == 0L && videoTmp.length() == 0L) {
@@ -248,6 +248,40 @@ final class YouTubeDownloader {
 
     private interface ProgressCallback {
         void onProgress(long downloaded, long total);
+    }
+
+    private static void downloadTrack(
+            Context appCtx,
+            String initialUrl,
+            String userAgent,
+            long knownTotal,
+            int chunkSize,
+            File dest,
+            ProgressCallback progress
+    ) throws IOException {
+        int configuredThreads = FastVideoDownloader.threads(appCtx);
+        if (FastVideoDownloader.isEnabled(appCtx) && configuredThreads > 1) {
+            int ytThreads = Math.min(configuredThreads, FastVideoDownloader.MAX_YOUTUBE_THREADS);
+            try {
+                FastVideoDownloader.Result res = FastVideoDownloader.download(
+                        initialUrl,
+                        userAgent,
+                        knownTotal,
+                        ytThreads,
+                        true,
+                        dest,
+                        progress != null ? progress::onProgress : null,
+                        null);
+                Log.i(TAG, "track dl parallel=" + res.usedParallel
+                        + " chunks=" + res.chunks
+                        + " fallbackSingle=" + res.fellBackSingle
+                        + " bytes=" + res.bytes);
+                return;
+            } catch (FastVideoDownloader.StreamExpiredException expired) {
+                throw new StreamExpiredException(expired.getMessage());
+            }
+        }
+        downloadChunked(initialUrl, userAgent, knownTotal, chunkSize, dest, progress);
     }
 
     private static void downloadChunked(

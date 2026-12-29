@@ -501,9 +501,9 @@ internal val subredditSearchHooksPatch = bytecodePatch(
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
     description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
-        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Also turns off " +
+        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, horizontal video/GIF scrubbing, batch album 'Download all', fast multi-thread video downloads, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Also adds RES-style user tags and new-account warning badges, share/copy link tracking-parameter stripping, escaped Markdown/URL and Streamable preview fixes, working r/random & r/randnsfw, turns off " +
         "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, paginates subreddit search to 25 results per page with a 'Load 25 more' button, and adds subreddit suffix filters with " +
-        "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Media options can be switched off in Joey Settings - Morphe Settings.",
+        "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Options can be switched off in Joey Settings - Morphe Settings.",
     default = true,
 ) {
     compatibleWith(JOEY)
@@ -520,5 +520,10 @@ val mediaAndTweaksPatch = bytecodePatch(
         trendingFeedHooksPatch,
         predictiveBackHooksPatch,
         commentScrollRestoreHooksPatch,
+        linkAndRandomFixesHooksPatch,
+        videoScrubberHooksPatch,
+        albumDownloaderHooksPatch,
+        fastVideoDownloadHooksPatch,
+        userBadgesHooksPatch,
     )
 }
