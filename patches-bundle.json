@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T11:27:32",
-  "description": "## 1.8.31\n\n### Fixes\n* **Eliminated brief Post #0 flash when opening a post:** Synchronously populates `CommentActivity`'s post-pager list in `Loa/e;.R()` when feed items are already in memory, so `ViewPager.setCurrentItem(w1)` selects the tapped post immediately instead of dropping `w1`, briefly rendering the topmost post (#0), and jumping to `w1`. Also avoids wasting a comments request and layout pass on Post #0 when opening any other post from the feed.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.31/patches-1.8.31.mpp",
+  "created_at": "2026-12-29T12:48:45",
+  "description": "## 1.8.32\n\n### Image Loading Upgrade\n* **OkHttp3 HTTP/2 image loader:** Replaces Universal Image Loader's legacy `HttpURLConnection` fetcher with a fresh OkHttp3 client supporting HTTP/2 multiplexing and keep-alive connection pooling.\n* **UIL thread priority fix:** Raises image loader worker priority from `1` (`Thread.MIN_PRIORITY`) to `4` so scrolling no longer starves image loads.\n* **Multi-thread HTTP `Range` chunked downloading:** Splits images **≥ 1 MB** into parallel HTTP/1.1 chunks when supported (`Accept-Ranges: bytes`), with zero extra round-trips on smaller images. Configure **Off / 2 / 4 (default) / 8 / 16 threads** in *Morphe Settings → Media*.\n* **Battery & reliability:** Evicts idle image sockets on background, targets final `302` URLs directly, retries `429`/truncations (falling back to HTTP/2 on `429`), blocklists servers that ignore `Range`, and cleans up `.part` temp files on cancel/close.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.32/patches-1.8.32.mpp",
   "signature_download_url": "",
-  "version": "1.8.31"
+  "version": "1.8.32"
 }
