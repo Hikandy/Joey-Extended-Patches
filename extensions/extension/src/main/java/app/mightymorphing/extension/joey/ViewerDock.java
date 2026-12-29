@@ -1003,6 +1003,10 @@ public final class ViewerDock {
             lift(false);
             if (wash != null) wash.setAlpha(255);
             else sheet.setBackgroundColor(Color.BLACK);
+            if (windowClear) {
+                windowClear = false;
+                PredictiveBack.onSwipeDragCancel(activity);
+            }
         }
 
         /** An album asks for more than a single picture: half as far again as Joey's swipe. */

@@ -414,35 +414,6 @@ val modernUiPatch = bytecodePatch(
             """,
         )
 
-        // Joey's slide_horiz_in / slide_horiz_out for the comment screen and photo viewer.
-        for ((owner, name) in listOf(
-            "Lo/o/joey/Activities/SlidingBaseActivity;" to "onCreate",
-            "Lo/o/joey/Activities/SlidingBaseActivity;" to "finish",
-            "Lo/o/joey/Activities/PhotoViewer;" to "onCreate",
-            "Lo/o/joey/Activities/PhotoViewer;" to "finish",
-        )) {
-            val method = Fingerprint(
-                definingClass = owner,
-                name = name,
-                returnType = "V",
-                parameters = if (name == "onCreate") listOf("Landroid/os/Bundle;") else emptyList(),
-            ).method
-            val at = method.indexOfReference("overridePendingTransition")
-            val call = method.instructions[at] as FiveRegisterInstruction
-            val self = call.registerC
-            val enter = call.registerD
-            val exit = call.registerE
-            method.insertAt(
-                at,
-                """
-                invoke-static {v$self, v$enter}, $MOTION->enter(Landroid/app/Activity;I)I
-                move-result v$enter
-                invoke-static {v$self, v$exit}, $MOTION->exit(Landroid/app/Activity;I)I
-                move-result v$exit
-                """,
-            )
-        }
-
         // u(Z) is the one bind entry for feed, comment screen, profile and search.
         val bind = Fingerprint(
             definingClass = "Ljc/d;",

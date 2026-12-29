@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T09:58:00",
-  "description": "## 1.8.28\n\n### Features\n* **Multi-post comment memory:** Expanded Joey's comment cache from **1 post** to an **8-post LRU tree cache** (instant reopen with zero extra API calls), trimmed automatically under OS memory pressure (`onTrimMemory`, keeping cached trees on normal app switches). Added a tiny **50-post in-memory scroll-position fallback map** (~3 KB) so older evicted posts still jump back to your saved comment position once reloaded.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.28/patches-1.8.28.mpp",
+  "created_at": "2026-12-29T10:15:00",
+  "description": "## 1.8.29\n\n### Fixes\n* **Smooth native activity transitions & Predictive Back:** Replaced Joey's legacy `overridePendingTransition` calls on opaque screens (`SlidingBaseActivity`, `PhotoViewer`, `BaseAlbumActivity`, `GallaryActivity`, `QAActivity`) so Android's native open/close and Predictive Back Shell animations run cleanly without cuts or post-commit stutter.\n* **Eliminated dark-mode white window flash:** Added day/night `morphe_window_bg` defaults to `baseThemeLight`, added `baseThemeLight.Media` with a black backdrop for media viewers, and applied each activity's theme canvas color on creation.\n* **Fixed swipe-back / viewer translucency leaks:** Deferred transparent window background wipes in `Lv9/l;` (`MyTransformer`) and `PhotoViewer` until a drag actually begins, guarded `Lv9/l;.b` against zero-offset drags, and restored opaque window state when a swipe drag is cancelled (`Lv9/l;.c`, `PhotoViewer.D`, `ViewerDock.park`) so Predictive Back keeps working.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.29/patches-1.8.29.mpp",
   "signature_download_url": "",
-  "version": "1.8.28"
+  "version": "1.8.29"
 }

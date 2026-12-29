@@ -4,15 +4,22 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.Window;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
@@ -30,6 +37,29 @@ public final class PredictiveBack {
     private static final String HOME_ACTIVITY = "o.o.joey.Activities.HomeActivity";
     private static final String SUBMIT_ACTIVITY = "o.o.joey.Activities.SubmitActivity";
     private static final String REPLY_ACTIVITY = "o.o.joey.Activities.ReplyActivity";
+
+    private static final int FALLBACK_DARK_CANVAS = 0xFF121417;
+    private static final int FALLBACK_LIGHT_CANVAS = 0xFFF5F5F5;
+    private static final int MEDIA_CANVAS = 0xFF000000;
+
+    static final Set<String> TRANSLUCENT_ACTIVITIES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "o.o.joey.Activities.OpenInApp",
+            "o.o.joey.Activities.SentinalActivity",
+            "o.o.joey.Activities.ExitActivity",
+            "o.o.joey.Activities.AlbumLoadingActivity"
+    )));
+
+    static final Set<String> MEDIA_ACTIVITIES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "o.o.joey.Activities.PhotoViewer",
+            "o.o.joey.Activities.VActivity",
+            "o.o.joey.Activities.IAActivity",
+            "o.o.joey.Activities.VgyAlbumActivity",
+            "o.o.joey.Activities.RedditGalleryActivity",
+            "o.o.joey.Activities.SubGallaryActivity",
+            "o.o.joey.Activities.SearchGallaryActivity",
+            "o.o.joey.Activities.MultiGallaryActivity",
+            "o.o.joey.Activities.YtActivity"
+    )));
 
     interface Bridge {
         boolean isApi33();
@@ -51,6 +81,14 @@ public final class PredictiveBack {
         boolean isFinishingOrDestroyed(Activity activity);
 
         void runOnUiThread(Activity activity, Runnable action);
+
+        void setWindowBackgroundColor(Activity activity, int color);
+
+        void clearWindowBackground(Activity activity);
+
+        void setTranslucent(Activity activity, boolean translucent);
+
+        int resolveCanvasColor(Activity activity);
     }
 
     private static final class State {
@@ -92,7 +130,7 @@ public final class PredictiveBack {
 
     public static void install(Application app) {
         try {
-            if (app == null || !sBridge.isApi33() || sInstalled) return;
+            if (app == null || sInstalled) return;
             sInstalled = true;
             app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
                 @Override
@@ -130,9 +168,51 @@ public final class PredictiveBack {
         }
     }
 
+    /**
+     * Replaces Joey's legacy {@code overridePendingTransition(enter, 0)} / {@code (0, exit)}
+     * calls on opaque standard screens so Android's native cross-activity open/close and
+     * Predictive Back Shell transitions run cleanly without cuts or post-commit clobbering.
+     */
+    public static void applyActivityTransition(Activity activity, int enterAnim, int exitAnim) {
+        // Intentional no-op.
+    }
+
+    static void applyOpaqueWindowBackground(Activity activity) {
+        try {
+            if (activity == null || sBridge.isFinishingOrDestroyed(activity)) return;
+            String name = activity.getClass().getName();
+            if (!name.startsWith("o.o.joey.")
+                    || HOME_ACTIVITY.equals(name)
+                    || TRANSLUCENT_ACTIVITIES.contains(name)) {
+                return;
+            }
+            sBridge.setWindowBackgroundColor(activity, sBridge.resolveCanvasColor(activity));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void onSwipeDragStart(Activity activity) {
+        try {
+            if (activity == null || sBridge.isFinishingOrDestroyed(activity)) return;
+            sBridge.clearWindowBackground(activity);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void onSwipeDragCancel(Activity activity) {
+        try {
+            if (activity == null || sBridge.isFinishingOrDestroyed(activity)) return;
+            sBridge.setTranslucent(activity, false);
+            applyOpaqueWindowBackground(activity);
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void onActivityCreated(Activity activity) {
         try {
-            if (activity == null || !sBridge.isApi33()) return;
+            if (activity == null) return;
+            applyOpaqueWindowBackground(activity);
+            if (!sBridge.isApi33()) return;
             String name = activity.getClass().getName();
             if (HOME_ACTIVITY.equals(name)) {
                 sHomeActivity = new WeakReference<>(activity);
@@ -406,6 +486,11 @@ public final class PredictiveBack {
         private static volatile Method sOpenDrawerWithBack;
         private static volatile boolean sPrefResolved;
 
+        private static volatile Method sThemeMgrGet;
+        private static volatile Method sThemeCurrent;
+        private static volatile Method sThemeCanvas;
+        private static volatile boolean sThemeResolved;
+
         @Override
         public boolean isApi33() {
             return Build.VERSION.SDK_INT >= 33;
@@ -501,6 +586,95 @@ public final class PredictiveBack {
         @Override
         public void runOnUiThread(Activity activity, Runnable action) {
             activity.runOnUiThread(action);
+        }
+
+        @Override
+        public void setWindowBackgroundColor(Activity activity, int color) {
+            try {
+                if (activity == null) return;
+                Window window = activity.getWindow();
+                if (window != null) {
+                    window.setBackgroundDrawable(new ColorDrawable(color));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @Override
+        public void clearWindowBackground(Activity activity) {
+            try {
+                if (activity == null) return;
+                Window window = activity.getWindow();
+                if (window != null) {
+                    window.setBackgroundDrawable(new ColorDrawable(0));
+                    View decor = window.getDecorView();
+                    if (decor != null) decor.setBackground(null);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @Override
+        public void setTranslucent(Activity activity, boolean translucent) {
+            try {
+                if (Build.VERSION.SDK_INT >= 30 && activity != null && !isFinishingOrDestroyed(activity)) {
+                    activity.setTranslucent(translucent);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @Override
+        public int resolveCanvasColor(Activity activity) {
+            try {
+                if (MEDIA_ACTIVITIES.contains(activity.getClass().getName())) {
+                    return MEDIA_CANVAS;
+                }
+                if (ModernUi.isModernUiEnabled(activity)) {
+                    return ModernUi.getPalette(activity).canvas;
+                }
+                Method get = resolveThemeMgrGet();
+                Method current = sThemeCurrent;
+                Method canvas = sThemeCanvas;
+                if (get != null && current != null && canvas != null) {
+                    Object mgr = get.invoke(null);
+                    Object theme = mgr != null ? current.invoke(mgr) : null;
+                    Object val = theme != null ? canvas.invoke(theme) : null;
+                    if (val instanceof Integer) {
+                        return (Integer) val;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                int night = activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                return night == Configuration.UI_MODE_NIGHT_YES ? FALLBACK_DARK_CANVAS : FALLBACK_LIGHT_CANVAS;
+            } catch (Throwable ignored) {
+                return FALLBACK_DARK_CANVAS;
+            }
+        }
+
+        private static Method resolveThemeMgrGet() {
+            if (sThemeResolved) return sThemeMgrGet;
+            synchronized (AndroidBridge.class) {
+                if (sThemeResolved) return sThemeMgrGet;
+                try {
+                    Class<?> mgrCls = Class.forName("ec.e");
+                    Class<?> themeCls = Class.forName("ec.j");
+                    Method get = mgrCls.getDeclaredMethod("q");
+                    Method current = mgrCls.getDeclaredMethod("m");
+                    Method canvas = themeCls.getDeclaredMethod("b");
+                    get.setAccessible(true);
+                    current.setAccessible(true);
+                    canvas.setAccessible(true);
+                    sThemeMgrGet = get;
+                    sThemeCurrent = current;
+                    sThemeCanvas = canvas;
+                } catch (Throwable ignored) {
+                }
+                sThemeResolved = true;
+                return sThemeMgrGet;
+            }
         }
 
         private static Method resolveDrawerIsOpen(View drawerLayout) {
