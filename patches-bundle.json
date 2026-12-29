@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T08:30:00",
-  "description": "## 1.8.23\n\n### Fixes & Battery Optimizations\n* **Hide dead `0 online` labels:** Community Info drawer and subreddit listings now hide the dead `0 online` counter (Reddit no longer returns live online counts from its OAuth API) while keeping subscriber counts in the Join button and automatically showing active counts again if Reddit ever restores them.\n* **Zero API-usage UI wakeups while drawer is closed:** `ApiUsage` now tracks `MyDrawerLayout` visibility so Reddit API responses skip posting UI runnables, `getIdentifier` lookups, and pill redraws while the left drawer is closed.\n* **Removed `CommentDefer` polling loop:** Replaced the repeating 1.5s `postDelayed` loop on off-screen `ViewPager` neighbor fragments with event-driven attach/layout listeners, cached reflection, and a single-shot safety check.\n* **Micro-optimizations across `SubredditJoinStats`, `ModernUi`, and `Sidebar`:** Deduplicated back-to-back `record()` calls, added O(1) chip-tag fast path and pre-formatted suffixes, cached Material `Chip` reflection methods and skipped unchanged `ColorStateList` allocations, and throttled mid-scroll `Sidebar` deferrals to 64ms.",
-  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.23/patches-1.8.23.mpp",
+  "created_at": "2026-12-29T08:50:00",
+  "description": "## 1.8.24\n\n### Fixes\n* **Working Trending tab in right sidebar (`All` / `Frontpage` / `Popular`):** Completely replaced Joey's shut-down `/api/trending_searches_v1` and `r/trendingsubreddits` endpoints with Reddit's working OAuth `/r/popular/rising` feed (with `/r/popular/top?t=hour` fallback). Tapping an item opens the post directly in Joey, with a 15-minute in-memory cache, 15-second pull-to-refresh cooldown, screen-off/locked guard, and zero extra API calls for trending subreddits.",
+  "download_url": "https://github.com/Hikandy/Mighty-Morphing/releases/download/v1.8.24/patches-1.8.24.mpp",
   "signature_download_url": "",
-  "version": "1.8.23"
+  "version": "1.8.24"
 }
