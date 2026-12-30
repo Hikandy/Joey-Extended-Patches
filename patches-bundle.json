@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-30T10:02:04",
-  "description": "## 2.2.8 — Joey Extended Patches\n\nAdds YouTube-style **corner-drag and 2-finger pinch resizing** to the floating in-app Comment PiP mini-player.\n\n### What's New in 2.2.8\n* **Corner-drag resizing (`Media and tweaks`, `Modern UI`):** Grab any of the 4 corners of the hovering comment mini-player to resize smoothly with exact aspect-ratio lock, opposite-corner pinning, haptic feedback, active border highlight, and safe viewport clamping (up to `94%` width / `62%` height).\n* **2-finger pinch-to-resize:** Pinch directly on the mini-player to scale around its center.\n* **Dynamic corner grip & persisted size:** Displays a subtle L-shaped grip on the free inner corner facing screen center and remembers your preferred size across sessions (automatically included in Morphe Backup).",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.8/patches-2.2.8.mpp",
+  "created_at": "2026-12-30T10:23:00",
+  "description": "## 2.2.9 — Joey Extended Patches\n\nFixes **Comment PiP auto-docking on scroll back up** and **multi-player audio overlap** across the feed, comment header, and floating PiP mini-player.\n\n### Bug Fixes in 2.2.9\n* **Reliable auto-dock on scroll back up (`Media and tweaks`, `Modern UI`):** Replaced `ViewTreeObserver.OnScrollChangedListener` with native `RecyclerView.OnScrollListener` hooks (`Lnc/b$a;.onScrolled` / `onScrollStateChanged`) and `Lx8/f0$b;.onViewAttachedToWindow`, stopped adjacent `CustomViewPager` pages from clobbering the active `RecyclerView`, lowered the dock-back threshold to `0.45`, and always dock back when scrolled to the very top.\n* **Strict single-player audio across feed, comments, and PiP:** Moved scroll-detach handling to `Lx8/f0$b;.onViewDetachedFromWindow`, enforced single-player cleanup in `Lab/c;.w1()` before playback starts, removed Comment PiP's protection exemption from `Lab/c;.y0`, and added `CommentActivity.onResume` / `onPageSelected` / `onPause` cleanup so background feed or offscreen pager videos can never play simultaneously.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.9/patches-2.2.9.mpp",
   "signature_download_url": "",
-  "version": "2.2.8"
+  "version": "2.2.9"
 }

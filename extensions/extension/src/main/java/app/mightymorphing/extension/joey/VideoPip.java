@@ -154,6 +154,13 @@ public final class VideoPip {
         return pipEnabled && autoEnterEnabled && videoVisible && isPlaying && !alreadyInPip;
     }
 
+    static boolean shouldBlockExoPlayStart(boolean systemPipActive, boolean isSystemPipOwner,
+                                           boolean commentForeground, boolean isPhotoViewerOwner,
+                                           boolean isCommentOwner) {
+        if (systemPipActive && !isSystemPipOwner) return true;
+        return commentForeground && !isPhotoViewerOwner && !isCommentOwner;
+    }
+
     private static int gcd(int a, int b) {
         a = Math.abs(a);
         b = Math.abs(b);
@@ -408,10 +415,6 @@ public final class VideoPip {
     public static boolean shouldProtectExoHelper(Object exoHelper) {
         if (exoHelper == null) return false;
         try {
-            if (CommentVideoPip.isProtectingExoHelper(exoHelper)) return true;
-        } catch (Throwable ignored) {
-        }
-        try {
             Activity pv = ownerPhotoViewer(exoHelper);
             if (pv == null) return false;
             if (isActivityInPipApi(pv)) return true;
@@ -422,6 +425,25 @@ public final class VideoPip {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    public static boolean beforeExoPlayStart(Object exoHelper) {
+        if (exoHelper == null) return false;
+        try {
+            Activity ownerAct = ownerActivity(exoHelper);
+            if (isAnySystemPipActive() && !shouldProtectExoHelper(exoHelper)) {
+                releaseExoHelperI1(exoHelper);
+                return true;
+            }
+            if (CommentVideoPip.shouldBlockExoStart(exoHelper, ownerAct)) {
+                releaseExoHelperI1(exoHelper);
+                return true;
+            }
+            CommentVideoPip.onAnotherExoStarting(exoHelper);
+            releaseOtherPlayers(exoHelper);
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     public static void releaseOtherPlayers(Object currentHelper) {
@@ -441,8 +463,73 @@ public final class VideoPip {
         }
     }
 
+    static void releasePlayersOwnedBy(Activity targetActivity) {
+        if (targetActivity == null) return;
+        try {
+            ensureReflection();
+            if (sExoListField == null) return;
+            Object listObj = sExoListField.get(null);
+            if (!(listObj instanceof List)) return;
+            List<?> snapshot = new ArrayList<>((List<?>) listObj);
+            for (int i = 0; i < snapshot.size(); i++) {
+                Object other = snapshot.get(i);
+                if (other == null || shouldProtectExoHelper(other)) continue;
+                if (ownerActivity(other) == targetActivity) {
+                    releaseExoHelperI1(other);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void releasePlayersNotOwnedBy(Activity keepActivity) {
+        if (keepActivity == null) return;
+        try {
+            ensureReflection();
+            if (sExoListField == null) return;
+            Object listObj = sExoListField.get(null);
+            if (!(listObj instanceof List)) return;
+            List<?> snapshot = new ArrayList<>((List<?>) listObj);
+            for (int i = 0; i < snapshot.size(); i++) {
+                Object other = snapshot.get(i);
+                if (other == null || shouldProtectExoHelper(other)) continue;
+                if (ownerActivity(other) != keepActivity) {
+                    releaseExoHelperI1(other);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void releaseCommentPlayersOffScreen(Activity commentActivity) {
+        if (commentActivity == null) return;
+        try {
+            ensureReflection();
+            if (sExoListField == null) return;
+            Object listObj = sExoListField.get(null);
+            if (!(listObj instanceof List)) return;
+            List<?> snapshot = new ArrayList<>((List<?>) listObj);
+            for (int i = 0; i < snapshot.size(); i++) {
+                Object other = snapshot.get(i);
+                if (other == null || shouldProtectExoHelper(other)) continue;
+                if (ownerActivity(other) != commentActivity) continue;
+                View exoView = readExoView(other);
+                View rv = CommentVideoPip.findOwningRecyclerView(exoView);
+                if (rv != null && rv.getWidth() > 0 && !CommentVideoPip.isRvOnScreen(commentActivity, rv)) {
+                    releaseExoHelperI1(other);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static boolean shouldBlockCompetingAutoplay(Object holder) {
-        return isAnySystemPipActive();
+        if (isAnySystemPipActive()) return true;
+        try {
+            return CommentVideoPip.onHolderAutoplayAttempt(holder);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     // ---- ExoPlayer hooks (scoped strictly to PhotoViewer, forwarded to CommentVideoPip) ----
@@ -812,6 +899,10 @@ public final class VideoPip {
         }
     }
 
+    static boolean isPhotoViewerActivity(Activity activity) {
+        return isPhotoViewer(activity);
+    }
+
     private static boolean isPhotoViewer(Activity activity) {
         return activity != null && activity.getClass().getName().endsWith(".PhotoViewer");
     }
@@ -833,23 +924,35 @@ public final class VideoPip {
         }
     }
 
-    private static Activity ownerPhotoViewer(Object exoHelper) {
+    static View readExoView(Object exoHelper) {
+        if (exoHelper == null) return null;
         try {
             ensureReflection();
             if (sExoViewField == null) return null;
             Object viewObj = sExoViewField.get(exoHelper);
-            if (!(viewObj instanceof View)) return null;
-            Context ctx = ((View) viewObj).getContext();
+            return viewObj instanceof View ? (View) viewObj : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static Activity ownerActivity(Object exoHelper) {
+        try {
+            View v = readExoView(exoHelper);
+            if (v == null) return null;
+            Context ctx = v.getContext();
             while (ctx instanceof ContextWrapper) {
-                if (ctx instanceof Activity) {
-                    Activity a = (Activity) ctx;
-                    return isPhotoViewer(a) ? a : null;
-                }
+                if (ctx instanceof Activity) return (Activity) ctx;
                 ctx = ((ContextWrapper) ctx).getBaseContext();
             }
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static Activity ownerPhotoViewer(Object exoHelper) {
+        Activity a = ownerActivity(exoHelper);
+        return isPhotoViewer(a) ? a : null;
     }
 
     private static Object resolveExoHelper(Activity activity, PipSession session) {

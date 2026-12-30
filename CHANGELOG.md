@@ -5,6 +5,21 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.9](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.8...v2.2.9) (2026-12-30)
+
+### Bug Fixes
+* **Fixed Comment PiP not docking back / disappearing when scrolling back up (`Media and tweaks`, `Modern UI`):**
+  * Replaced `ViewTreeObserver.OnScrollChangedListener` (which does not fire on `RecyclerView` child offsets) with native `RecyclerView.OnScrollListener` hooks on `Lnc/b$a;.onScrolled` and `Lnc/b$a;.onScrollStateChanged`, plus `Lx8/f0$b;.onViewAttachedToWindow` so scrolling back to the post header docks back immediately.
+  * Stopped adjacent `CustomViewPager` comment pages (`N-1`, `N+1`) from overwriting the active `RecyclerView` reference by deriving each holder's owning `RecyclerView` from its parent hierarchy.
+  * Lowered `DOCK_BACK_RATIO` from `0.60` to `0.45` and added top-of-list docking (`!canScrollVertically(-1)`) so tall portrait videos dock reliably at the top.
+* **Fixed multiple videos playing audio simultaneously across feed, comment header, and PiP:**
+  * Moved Comment PiP auto-minimize from `Lx8/f0;.o()` (also called on lifecycle/AutoPlayGuy pauses) to `Lx8/f0$b;.onViewDetachedFromWindow` (scroll detach only), and removed Comment PiP's protection exemption from `Lab/c;.y0` / `Lab/c;.onEvent(Lea/b2;)`.
+  * Enforced global single-player audio at `Lab/c;.w1()` (`VideoPip.beforeExoPlayStart`) right before `SimpleExoPlayer.q(true)` so first-play videos also silence competing players, block background feed/offscreen starts, and dismiss any lingering floating mini-player.
+  * Hooked `CommentActivity.onResume` (silence background feed players & clear paused flag), `CommentActivity$a;.onPageSelected` (dismiss PiP & stop offscreen pages on horizontal swipe), and `CommentActivity.onPause/onDestroy` (release all `CommentActivity`-owned players).
+  * Fixed `CommentVideoPip.onExoStateChanged` so unrelated helpers never overwrite the active floating helper reference, and stopped `Lja/h;.onPause/onDestroyView` from locking `activityPaused = true` for the active `CommentActivity`.
+
+---
+
 ## [2.2.8](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.7...v2.2.8) (2026-12-30)
 
 ### New Features

@@ -27,6 +27,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -61,17 +62,17 @@ public final class CommentVideoPip {
     static final int CORNER_BOTTOM_LEFT = 3;
     static final int CORNER_BOTTOM_RIGHT = 4;
 
-    private static final int TAG_RV_WATCHER = 0x4d4f0110;
     private static final int TAG_FLOATING_CARD = 0x4d4f0111;
     private static final long CONTROLS_HIDE_DELAY_MS = 2500L;
 
     static final float MIN_MINI_ASPECT = 0.55f;
     static final float MAX_MINI_ASPECT = 2.0f;
     static final float AUTO_MINIMIZE_RATIO = 0.35f;
-    static final float DOCK_BACK_RATIO = 0.60f;
+    static final float DOCK_BACK_RATIO = 0.45f;
 
     private static volatile Boolean sEnabled;
     private static volatile Handler sMain;
+    private static volatile WeakReference<Activity> sResumedActivity = new WeakReference<>(null);
     private static final WeakHashMap<Activity, Session> SESSIONS = new WeakHashMap<>();
 
     // Cached reflection handles
@@ -82,6 +83,8 @@ public final class CommentVideoPip {
     private static volatile Field sF0VField;
     private static volatile Field sF0ItemViewField;
     private static volatile Method sF0SetRecyclable;
+    private static volatile Field sF0BHolderField;
+    private static volatile Field sPageListenerActField;
     private static volatile Field sExoViewField;
     private static volatile Method sPlayerSetTexMethod;
     private static volatile Method sPlayerClearTexMethod;
@@ -332,7 +335,14 @@ public final class CommentVideoPip {
     }
 
     static boolean shouldDockBack(boolean floating, boolean headerAttached, int firstVisiblePos, float visibleRatio) {
-        return floating && headerAttached && firstVisiblePos == 0 && visibleRatio >= DOCK_BACK_RATIO;
+        return shouldDockBack(floating, headerAttached, firstVisiblePos, visibleRatio, false);
+    }
+
+    static boolean shouldDockBack(boolean floating, boolean headerAttached, int firstVisiblePos,
+                                  float visibleRatio, boolean atTop) {
+        if (!floating || !headerAttached) return false;
+        if (atTop && firstVisiblePos <= 0) return true;
+        return firstVisiblePos == 0 && visibleRatio >= DOCK_BACK_RATIO;
     }
 
     // ---- Settings ----
@@ -365,7 +375,7 @@ public final class CommentVideoPip {
         return app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    // ---- Protection check used by VideoPip.releaseOtherPlayers / Lab/c;.onEvent ----
+    // ---- Protection / coordination checks used by VideoPip ----
 
     static boolean isProtectingExoHelper(Object exoHelper) {
         if (exoHelper == null) return false;
@@ -379,28 +389,133 @@ public final class CommentVideoPip {
         return false;
     }
 
-    // ---- Bytecode hooks ----
+    static boolean shouldBlockExoStart(Object exoHelper, Activity ownerAct) {
+        Activity resumed = sResumedActivity.get();
+        if (resumed == null || resumed.isFinishing()) return false;
+        if (ownerAct != null && ownerAct != resumed && !VideoPip.isPhotoViewerActivity(ownerAct)) {
+            return true;
+        }
+        if (ownerAct == resumed) {
+            View exoView = VideoPip.readExoView(exoHelper);
+            View rv = findOwningRecyclerView(exoView);
+            if (rv != null && rv.getWidth() > 0 && !isRvOnScreen(resumed, rv)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-    public static void attachCommentFragment(Object jaHFragment) {
-        if (jaHFragment == null) return;
+    static void onAnotherExoStarting(Object startingExoHelper) {
+        java.util.ArrayList<java.util.Map.Entry<Activity, Session>> toDismiss = null;
+        synchronized (SESSIONS) {
+            for (java.util.Map.Entry<Activity, Session> e : SESSIONS.entrySet()) {
+                Session s = e.getValue();
+                if (s != null && s.floating && s.exoHelperRef.get() != startingExoHelper) {
+                    if (toDismiss == null) toDismiss = new java.util.ArrayList<>();
+                    toDismiss.add(e);
+                }
+            }
+        }
+        if (toDismiss != null) {
+            for (int i = 0; i < toDismiss.size(); i++) {
+                java.util.Map.Entry<Activity, Session> e = toDismiss.get(i);
+                dismissFloating(e.getKey(), e.getValue(), true);
+            }
+        }
+    }
+
+    static boolean onHolderAutoplayAttempt(Object holder) {
+        if (holder == null) return false;
         try {
             ensureReflection();
-            Activity activity = getFragmentActivity(jaHFragment);
-            if (!isCommentActivity(activity) || activity.isFinishing()) return;
-            View rv = readFieldView(sJaHYField, jaHFragment);
-            if (rv == null) return;
+            View headerExoView = readFieldView(sF0VField, holder);
+            View itemView = readFieldView(sF0ItemViewField, holder);
+            Activity holderAct = unwrapActivity(headerExoView != null ? headerExoView.getContext()
+                    : (itemView != null ? itemView.getContext() : null));
+            Activity resumed = sResumedActivity.get();
+            if (resumed != null && !resumed.isFinishing()) {
+                if (holderAct != null && holderAct != resumed) {
+                    return true;
+                }
+                if (holderAct == resumed) {
+                    View rv = findOwningRecyclerView(headerExoView != null ? headerExoView : itemView);
+                    if (rv != null && rv.getWidth() > 0 && !isRvOnScreen(resumed, rv)) {
+                        return true;
+                    }
+                    Session session;
+                    synchronized (SESSIONS) {
+                        session = SESSIONS.get(resumed);
+                    }
+                    if (session != null && session.floating) {
+                        if (session.holderRef.get() == holder) {
+                            if (headerExoView != null && headerExoView.isAttachedToWindow()) {
+                                dockBackToHeader(resumed, session);
+                            }
+                            return VideoPip.readExoPlayer(session.exoHelperRef.get()) != null;
+                        } else {
+                            dismissFloating(resumed, session, true);
+                            return false;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
 
+    // ---- Bytecode hooks ----
+
+    public static void onActivityResumed(Activity activity) {
+        if (!isCommentActivity(activity) || activity.isFinishing()) return;
+        try {
+            sResumedActivity = new WeakReference<>(activity);
             Session session = getOrCreateSession(activity);
-            session.fragmentRef = new WeakReference<>(jaHFragment);
-            session.rvRef = new WeakReference<>(rv);
             session.activityPaused = false;
+            VideoPip.releasePlayersNotOwnedBy(activity);
+        } catch (Throwable ignored) {
+        }
+    }
 
-            if (Boolean.TRUE.equals(rv.getTag(TAG_RV_WATCHER))) return;
-            rv.setTag(TAG_RV_WATCHER, Boolean.TRUE);
-            rv.getViewTreeObserver().addOnScrollChangedListener(() -> {
-                if (activity.isFinishing() || session.activityPaused) return;
+    public static void onCommentRecyclerScrolled(View rv) {
+        if (rv == null) return;
+        try {
+            Activity activity = unwrapActivity(rv.getContext());
+            if (!isCommentActivity(activity) || activity.isFinishing()) return;
+            Session session;
+            synchronized (SESSIONS) {
+                session = SESSIONS.get(activity);
+            }
+            if (session == null || session.activityPaused) return;
+            if (session.floating) {
+                View trackedRv = session.rvRef.get();
+                if (trackedRv != null && trackedRv != rv) return;
+                if (trackedRv == null) {
+                    if (!isRvOnScreen(activity, rv)) return;
+                    Object trackedHolder = session.holderRef.get();
+                    if (trackedHolder != null && findHeaderHolderForObj(rv, trackedHolder)) {
+                        session.rvRef = new WeakReference<>(rv);
+                    } else {
+                        return;
+                    }
+                }
                 onScrollTick(activity, session, rv);
-            });
+            } else {
+                Object exoHelper = session.exoHelperRef.get();
+                if (exoHelper == null || !session.isPlaying) return;
+                View trackedRv = session.rvRef.get();
+                if (trackedRv == null) {
+                    View headerExoView = session.headerExoViewRef.get();
+                    if (findOwningRecyclerView(headerExoView) == rv
+                            || findHeaderHolderForExo(rv, exoHelper) != null) {
+                        session.rvRef = new WeakReference<>(rv);
+                        trackedRv = rv;
+                    }
+                }
+                if (trackedRv == rv) {
+                    onScrollTick(activity, session, rv);
+                }
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -412,14 +527,28 @@ public final class CommentVideoPip {
             if (activity == null || activity.isFinishing()) return;
             Session session = getOrCreateSession(activity);
             if (session.activityPaused) return;
-            Object holder = findHeaderHolderForExo(session, exoHelper);
-            if (holder != null) {
-                session.clearHolderIfDifferent(holder);
-                View hv = readFieldView(sF0VField, holder);
-                if (hv != null) session.headerExoViewRef = new WeakReference<>(hv);
+            boolean activePlaying = playWhenReady && (playbackState == 2 || playbackState == 3);
+            if (session.floating && session.exoHelperRef.get() != exoHelper) {
+                if (activePlaying) {
+                    dismissFloating(activity, session, true);
+                } else {
+                    return;
+                }
+            }
+            View exoView = VideoPip.readExoView(exoHelper);
+            View rv = findOwningRecyclerView(exoView);
+            if (rv != null && !session.floating) {
+                session.rvRef = new WeakReference<>(rv);
+            }
+            if (rv != null) {
+                Object holder = findHeaderHolderForExo(rv, exoHelper);
+                if (holder != null) {
+                    session.clearHolderIfDifferent(holder);
+                    View hv = readFieldView(sF0VField, holder);
+                    if (hv != null) session.headerExoViewRef = new WeakReference<>(hv);
+                }
             }
             session.exoHelperRef = new WeakReference<>(exoHelper);
-            boolean activePlaying = playWhenReady && (playbackState == 2 || playbackState == 3);
             session.isPlaying = activePlaying;
             Object player = VideoPip.readExoPlayer(exoHelper);
             if (player != null) {
@@ -442,6 +571,7 @@ public final class CommentVideoPip {
             Activity activity = ownerCommentActivity(exoHelper);
             if (activity == null || activity.isFinishing()) return;
             Session session = getOrCreateSession(activity);
+            if (session.floating && session.exoHelperRef.get() != exoHelper) return;
             session.exoHelperRef = new WeakReference<>(exoHelper);
             session.videoWidth = w;
             session.videoHeight = h;
@@ -456,10 +586,12 @@ public final class CommentVideoPip {
         }
     }
 
-    public static boolean shouldKeepPlayingOnDetach(Object holder) {
-        if (holder == null) return false;
+    public static boolean shouldKeepPlayingOnHeaderDetach(Object attachListener) {
+        if (attachListener == null) return false;
         try {
             ensureReflection();
+            Object holder = readFieldObj(sF0BHolderField, attachListener);
+            if (holder == null) return false;
             View headerExoView = readFieldView(sF0VField, holder);
             if (headerExoView == null) return false;
             Activity activity = unwrapActivity(headerExoView.getContext());
@@ -478,9 +610,13 @@ public final class CommentVideoPip {
             Object player = VideoPip.readExoPlayer(exoHelper);
             if (player == null) return false;
 
-            // Only auto-minimize if this fragment's RecyclerView is actually on-screen.
-            View rv = session.rvRef.get();
-            if (rv != null && !isRvOnScreen(activity, rv)) return false;
+            // Only auto-minimize if this header's owning RecyclerView is actually on-screen.
+            View rv = findOwningRecyclerView(headerExoView);
+            if (rv == null) rv = session.rvRef.get();
+            if (rv != null) {
+                if (!isRvOnScreen(activity, rv)) return false;
+                session.rvRef = new WeakReference<>(rv);
+            }
 
             session.clearHolderIfDifferent(holder);
             session.exoHelperRef = new WeakReference<>(exoHelper);
@@ -493,6 +629,94 @@ public final class CommentVideoPip {
             return false;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    public static void onHeaderViewAttached(Object attachListener) {
+        if (attachListener == null) return;
+        try {
+            ensureReflection();
+            Object holder = readFieldObj(sF0BHolderField, attachListener);
+            if (holder == null) return;
+            Session target = null;
+            Activity targetAct = null;
+            synchronized (SESSIONS) {
+                for (java.util.Map.Entry<Activity, Session> e : SESSIONS.entrySet()) {
+                    Session s = e.getValue();
+                    if (s != null && s.floating && s.holderRef.get() == holder) {
+                        target = s;
+                        targetAct = e.getKey();
+                        break;
+                    }
+                }
+            }
+            if (target == null || targetAct == null || targetAct.isFinishing() || target.activityPaused) {
+                return;
+            }
+            View itemView = readFieldView(sF0ItemViewField, holder);
+            View rv = findOwningRecyclerView(itemView);
+            if (rv == null) rv = target.rvRef.get();
+            if (rv != null) target.rvRef = new WeakReference<>(rv);
+
+            final Activity act = targetAct;
+            final Session sess = target;
+            final View checkRv = rv;
+            Runnable check = () -> {
+                if (act.isFinishing() || sess.activityPaused || !sess.floating) return;
+                if (sess.holderRef.get() != holder) return;
+                View useRv = checkRv != null ? checkRv : sess.rvRef.get();
+                if (useRv != null) {
+                    onScrollTick(act, sess, useRv);
+                }
+            };
+            if (checkRv != null) {
+                checkRv.post(check);
+            } else {
+                mainHandler().post(check);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void onHolderPaused(Object holder) {
+        if (holder == null) return;
+        try {
+            Session target = null;
+            Activity targetAct = null;
+            synchronized (SESSIONS) {
+                for (java.util.Map.Entry<Activity, Session> e : SESSIONS.entrySet()) {
+                    Session s = e.getValue();
+                    if (s != null && s.floating && s.holderRef.get() == holder) {
+                        target = s;
+                        targetAct = e.getKey();
+                        break;
+                    }
+                }
+            }
+            if (target != null && targetAct != null) {
+                dismissFloating(targetAct, target, false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void onViewPagerPageSelected(Object pageListener) {
+        if (pageListener == null) return;
+        try {
+            ensureReflection();
+            Object actObj = readFieldObj(sPageListenerActField, pageListener);
+            if (!(actObj instanceof Activity)) return;
+            Activity activity = (Activity) actObj;
+            if (!isCommentActivity(activity)) return;
+            Session session;
+            synchronized (SESSIONS) {
+                session = SESSIONS.get(activity);
+            }
+            if (session != null && session.floating) {
+                dismissFloating(activity, session, true);
+            }
+            VideoPip.releaseCommentPlayersOffScreen(activity);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -525,15 +749,17 @@ public final class CommentVideoPip {
     public static void onCommentFragmentPaused(Object jaHFragment) {
         if (jaHFragment == null) return;
         try {
+            ensureReflection();
             Activity activity = getFragmentActivity(jaHFragment);
             if (!isCommentActivity(activity)) return;
             Session session;
             synchronized (SESSIONS) {
                 session = SESSIONS.get(activity);
             }
-            if (session == null) return;
-            if (session.fragmentRef.get() == jaHFragment || session.floating) {
-                session.activityPaused = true;
+            if (session == null || !session.floating) return;
+            View rv = readFieldView(sJaHYField, jaHFragment);
+            View trackedRv = session.rvRef.get();
+            if (trackedRv == null || trackedRv == rv) {
                 dismissFloating(activity, session, true);
             }
         } catch (Throwable ignored) {
@@ -543,13 +769,18 @@ public final class CommentVideoPip {
     public static void onActivityStopped(Activity activity) {
         if (!isCommentActivity(activity)) return;
         try {
+            if (sResumedActivity.get() == activity) {
+                sResumedActivity = new WeakReference<>(null);
+            }
             Session session;
             synchronized (SESSIONS) {
                 session = SESSIONS.get(activity);
             }
-            if (session == null) return;
-            session.activityPaused = true;
-            dismissFloating(activity, session, true);
+            if (session != null) {
+                session.activityPaused = true;
+                dismissFloating(activity, session, true);
+            }
+            VideoPip.releasePlayersOwnedBy(activity);
         } catch (Throwable ignored) {
         }
     }
@@ -578,8 +809,15 @@ public final class CommentVideoPip {
         }
 
         float visRatio = computeVerticalVisibleRatio(headerExoView, rv);
+        if (visRatio <= 0f && headerExoView.isAttachedToWindow() && headerExoView.getHeight() <= 0) {
+            View itemView = readFieldView(sF0ItemViewField, holder);
+            if (itemView != null) {
+                visRatio = computeVerticalVisibleRatio(itemView, rv);
+            }
+        }
         boolean attached = headerExoView.isAttachedToWindow();
         int firstPos = readFirstVisiblePos(rv);
+        boolean atTop = !rv.canScrollVertically(-1);
 
         if (!session.floating) {
             if (shouldAutoMinimize(isEnabled(activity), session.isPlaying, false,
@@ -587,7 +825,7 @@ public final class CommentVideoPip {
                 minimizeToFloating(activity, session);
             }
         } else {
-            if (shouldDockBack(true, attached, firstPos, visRatio)) {
+            if (shouldDockBack(true, attached, firstPos, visRatio, atTop)) {
                 dockBackToHeader(activity, session);
             }
         }
@@ -610,13 +848,29 @@ public final class CommentVideoPip {
         return (float) interH / (float) fullH;
     }
 
-    private static boolean isRvOnScreen(Activity activity, View rv) {
+    static boolean isRvOnScreen(Activity activity, View rv) {
         if (rv == null || !rv.isShown() || !rv.isAttachedToWindow()) return false;
         int screenW = activity.getResources().getDisplayMetrics().widthPixels;
         Rect r = new Rect();
         if (!rv.getGlobalVisibleRect(r)) return false;
         int overlap = Math.min(screenW, r.right) - Math.max(0, r.left);
         return overlap >= screenW / 2;
+    }
+
+    static View findOwningRecyclerView(View startView) {
+        if (startView == null) return null;
+        ViewParent p = startView.getParent();
+        while (p instanceof View) {
+            Class<?> c = p.getClass();
+            while (c != null) {
+                if ("androidx.recyclerview.widget.RecyclerView".equals(c.getName())) {
+                    return (View) p;
+                }
+                c = c.getSuperclass();
+            }
+            p = p.getParent();
+        }
+        return null;
     }
 
     // ---- Minimize / Dock / Dismiss ----
@@ -693,6 +947,10 @@ public final class CommentVideoPip {
         try {
             if (headerExoView != null && player != null) {
                 setViewPlayer(headerExoView, player);
+                View headerSurface = getVideoSurfaceView(headerExoView);
+                if (headerSurface instanceof TextureView && ((TextureView) headerSurface).isAvailable()) {
+                    setPlayerTextureView(player, (TextureView) headerSurface);
+                }
                 headerExoView.setVisibility(View.VISIBLE);
                 VideoPip.hideShutter(headerExoView);
                 if (session.isPlaying) {
@@ -837,9 +1095,17 @@ public final class CommentVideoPip {
         ImageView expandBtn = makeOverlayButton(activity, new ExpandIconDrawable(), "Back to post", pad);
         expandBtn.setOnClickListener(v -> {
             View rv = session.rvRef.get();
+            View hv = session.headerExoViewRef.get();
+            boolean attached = hv != null && hv.isAttachedToWindow();
             if (rv != null) {
                 try {
-                    rv.getClass().getMethod("smoothScrollToPosition", int.class).invoke(rv, 0);
+                    if (attached) {
+                        rv.getClass().getMethod("smoothScrollToPosition", int.class).invoke(rv, 0);
+                    } else {
+                        rv.getClass().getMethod("scrollToPosition", int.class).invoke(rv, 0);
+                        rv.post(() -> dockBackToHeader(activity, session));
+                        return;
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -1285,9 +1551,8 @@ public final class CommentVideoPip {
         }
     }
 
-    private static Object findHeaderHolderForExo(Session session, Object exoHelper) {
-        View rv = session.rvRef.get();
-        if (rv == null) return null;
+    private static Object findHeaderHolderForExo(View rv, Object exoHelper) {
+        if (rv == null || exoHelper == null) return null;
         try {
             Object vh = rv.getClass().getMethod("findViewHolderForAdapterPosition", int.class).invoke(rv, 0);
             if (vh != null && vh.getClass().getName().equals("x8.f0")) {
@@ -1296,6 +1561,16 @@ public final class CommentVideoPip {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static boolean findHeaderHolderForObj(View rv, Object targetHolder) {
+        if (rv == null || targetHolder == null) return false;
+        try {
+            Object vh = rv.getClass().getMethod("findViewHolderForAdapterPosition", int.class).invoke(rv, 0);
+            return vh == targetHolder;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static int readFirstVisiblePos(View rv) {
@@ -1431,6 +1706,16 @@ public final class CommentVideoPip {
                 sF0VField = declared(f0, "v");
                 sF0ItemViewField = f0.getField("itemView");
                 sF0SetRecyclable = f0.getMethod("setIsRecyclable", boolean.class);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> f0b = Class.forName("x8.f0$b");
+                sF0BHolderField = declared(f0b, "b");
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> pageListener = Class.forName("o.o.joey.Activities.CommentActivity$a");
+                sPageListenerActField = declared(pageListener, "e");
             } catch (Throwable ignored) {
             }
             try {

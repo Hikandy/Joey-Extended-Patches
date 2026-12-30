@@ -106,6 +106,13 @@ private object PipFeedAutoplayStartFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
+private object PipExoPlayStartFingerprint : Fingerprint(
+    definingClass = "Lab/c;",
+    name = "w1",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
 private object CommentPipHolderPauseFingerprint : Fingerprint(
     definingClass = "Lx8/f0;",
     name = "o",
@@ -113,9 +120,30 @@ private object CommentPipHolderPauseFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
+private object CommentPipHeaderAttachFingerprint : Fingerprint(
+    definingClass = "Lx8/f0\$b;",
+    name = "onViewAttachedToWindow",
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;"),
+)
+
+private object CommentPipHeaderDetachFingerprint : Fingerprint(
+    definingClass = "Lx8/f0\$b;",
+    name = "onViewDetachedFromWindow",
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;"),
+)
+
 private object CommentPipHolderResetFingerprint : Fingerprint(
     definingClass = "Lx8/f0;",
     name = "t",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipActivityResumeFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/CommentActivity;",
+    name = "onResume",
     returnType = "V",
     parameters = emptyList(),
 )
@@ -134,11 +162,18 @@ private object CommentPipActivityDestroyFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
-private object CommentPipFragmentCreatedFingerprint : Fingerprint(
-    definingClass = "Lja/h;",
-    name = "onActivityCreated",
+private object CommentPipPageSelectedFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/CommentActivity\$a;",
+    name = "onPageSelected",
     returnType = "V",
-    parameters = listOf("Landroid/os/Bundle;"),
+    parameters = listOf("I"),
+)
+
+private object CommentPipScrollStateFingerprint : Fingerprint(
+    definingClass = "Lnc/b\$a;",
+    name = "onScrollStateChanged",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;", "I"),
 )
 
 private object CommentPipFragmentPauseFingerprint : Fingerprint(
@@ -285,7 +320,22 @@ internal val videoPipHooksPatch = bytecodePatch {
             "invoke-static {p0, p1}, $VIDEO_PIP->onExoVideoSize(Ljava/lang/Object;Ljava/lang/Object;)V",
         )
 
-        // Lab/c;.y0(Lab/c;) — skip releasing players protected by system PiP or CommentVideoPip.
+        // Lab/c;.w1() — enforce single-player audio & block competing feed/offscreen starts before q(true).
+        val playStart = PipExoPlayStartFingerprint.method
+        val qIdx = playStart.indexOfReference("Lcom/google/android/exoplayer2/SimpleExoPlayer;->q(Z)V")
+        val playStartTarget = playStart.instructions[qIdx - 2]
+        playStart.insertAt(
+            qIdx - 2,
+            """
+            invoke-static {p0}, $VIDEO_PIP->beforeExoPlayStart(Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :morphe_pip_allow_play
+            return-void
+            """,
+            ExternalLabel("morphe_pip_allow_play", playStartTarget),
+        )
+
+        // Lab/c;.y0(Lab/c;) — skip releasing players protected by system PiP.
         PipExoReleaseOthersFingerprint.method.setBody(
             1,
             """
@@ -294,7 +344,7 @@ internal val videoPipHooksPatch = bytecodePatch {
             """,
         )
 
-        // Lab/c;.onEvent(Lea/b2;) — ignore pause-other-player events for protected PiP players.
+        // Lab/c;.onEvent(Lea/b2;) — ignore pause-other-player events for protected system PiP players.
         val otherPlay = PipExoOtherPlayEventFingerprint.method
         val otherPlayFirst = otherPlay.instructions[0]
         otherPlay.insertAt(
@@ -308,7 +358,7 @@ internal val videoPipHooksPatch = bytecodePatch {
             ExternalLabel("morphe_pip_allow_event", otherPlayFirst),
         )
 
-        // Lx8/f0;.m() — block competing feed autoplay while system PiP is active.
+        // Lx8/f0;.m() — block competing feed/offscreen autoplay and dock back floating PiP if same holder.
         val feedStart = PipFeedAutoplayStartFingerprint.method
         val feedStartFirst = feedStart.instructions[0]
         feedStart.insertAt(
@@ -322,18 +372,33 @@ internal val videoPipHooksPatch = bytecodePatch {
             ExternalLabel("morphe_pip_allow_feed_start", feedStartFirst),
         )
 
-        // Lx8/f0;.o() — auto-minimize & keep playing when CommentActivity video header scrolls away.
-        val holderPause = CommentPipHolderPauseFingerprint.method
-        val holderPauseFirst = holderPause.instructions[0]
-        holderPause.insertAt(
+        // Lx8/f0;.o() — non-blocking cleanup when a floating holder is paused by AutoPlayGuy or lifecycle.
+        CommentPipHolderPauseFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onHolderPaused(Ljava/lang/Object;)V",
+        )
+
+        // Lx8/f0$b;.onViewDetachedFromWindow(View) — auto-minimize & keep playing only on scroll detach.
+        val headerDetach = CommentPipHeaderDetachFingerprint.method
+        val headerDetachFirst = headerDetach.instructions[0]
+        headerDetach.insertAt(
             0,
             """
-            invoke-static {p0}, $COMMENT_PIP->shouldKeepPlayingOnDetach(Ljava/lang/Object;)Z
+            invoke-static {p0}, $COMMENT_PIP->shouldKeepPlayingOnHeaderDetach(Ljava/lang/Object;)Z
             move-result v0
-            if-eqz v0, :morphe_comment_pip_orig_pause
+            if-eqz v0, :morphe_comment_pip_orig_detach
             return-void
             """,
-            ExternalLabel("morphe_comment_pip_orig_pause", holderPauseFirst),
+            ExternalLabel("morphe_comment_pip_orig_detach", headerDetachFirst),
+        )
+
+        // Lx8/f0$b;.onViewAttachedToWindow(View) — dock back promptly when post header re-attaches.
+        CommentPipHeaderAttachFingerprint.method.setBody(
+            2,
+            """
+            invoke-static {p0}, $COMMENT_PIP->onHeaderViewAttached(Ljava/lang/Object;)V
+            return-void
+            """,
         )
 
         // Lx8/f0;.t() — cleanly dismiss floating mini-player before holder reset.
@@ -342,7 +407,11 @@ internal val videoPipHooksPatch = bytecodePatch {
             "invoke-static {p0}, $COMMENT_PIP->onHolderReset(Ljava/lang/Object;)V",
         )
 
-        // CommentActivity.onPause / onDestroy — strictly tear down floating mini-player (registers=1 on onPause).
+        // CommentActivity.onResume / onPause / onDestroy — silence background feed & tear down PiP.
+        CommentPipActivityResumeFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onActivityResumed(Landroid/app/Activity;)V",
+        )
         CommentPipActivityPauseFingerprint.method.insertAt(
             0,
             "invoke-static {p0}, $COMMENT_PIP->onActivityStopped(Landroid/app/Activity;)V",
@@ -352,12 +421,54 @@ internal val videoPipHooksPatch = bytecodePatch {
             "invoke-static {p0}, $COMMENT_PIP->onActivityStopped(Landroid/app/Activity;)V",
         )
 
-        // Lja/h;.onActivityCreated / onPause / onDestroyView — attach scroll watcher & tear down.
-        val fragCreated = CommentPipFragmentCreatedFingerprint.method
-        fragCreated.insertAt(
-            fragCreated.instructions.lastIndex,
-            "invoke-static {p0}, $COMMENT_PIP->attachCommentFragment(Ljava/lang/Object;)V",
+        // CommentActivity$a;.onPageSelected(I) — dismiss floating PiP and stop offscreen page audio on swipe.
+        CommentPipPageSelectedFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onViewPagerPageSelected(Ljava/lang/Object;)V",
         )
+
+        // Lnc/b$a; — native RecyclerView.OnScrollListener unconditionally attached to every Lja/h;.y.
+        val scrollStateMethod = CommentPipScrollStateFingerprint.method
+        scrollStateMethod.insertAt(
+            0,
+            "invoke-static {p1}, $COMMENT_PIP->onCommentRecyclerScrolled(Landroid/view/View;)V",
+        )
+        val scrollListenerClass = CommentPipScrollStateFingerprint.classDef
+        val onScrolledParams = listOf("Landroidx/recyclerview/widget/RecyclerView;", "I", "I")
+        val existingOnScrolled = scrollListenerClass.methods.firstOrNull {
+            it.name == "onScrolled" && it.parameterTypes.map(CharSequence::toString) == onScrolledParams
+        } ?: scrollListenerClass.virtualMethods.firstOrNull {
+            it.name == "onScrolled" && it.parameterTypes.map(CharSequence::toString) == onScrolledParams
+        }
+        if (existingOnScrolled != null) {
+            existingOnScrolled.insertAt(
+                0,
+                "invoke-static {p1}, $COMMENT_PIP->onCommentRecyclerScrolled(Landroid/view/View;)V",
+            )
+        } else {
+            val onScrolledMethod = ImmutableMethod(
+                scrollListenerClass.type,
+                "onScrolled",
+                onScrolledParams.map { ImmutableMethodParameter(it, null, null) },
+                "V",
+                AccessFlags.PUBLIC.value,
+                null,
+                null,
+                MutableMethodImplementation(4),
+            ).toMutable()
+            scrollListenerClass.methods.add(onScrolledMethod)
+            scrollListenerClass.virtualMethods.add(onScrolledMethod)
+            onScrolledMethod.setBody(
+                4,
+                """
+                invoke-super {p0, p1, p2, p3}, Landroidx/recyclerview/widget/RecyclerView${'$'}s;->onScrolled(Landroidx/recyclerview/widget/RecyclerView;II)V
+                invoke-static {p1}, $COMMENT_PIP->onCommentRecyclerScrolled(Landroid/view/View;)V
+                return-void
+                """,
+            )
+        }
+
+        // Lja/h;.onPause / onDestroyView — tear down floating mini-player for that page.
         CommentPipFragmentPauseFingerprint.method.insertAt(
             0,
             "invoke-static {p0}, $COMMENT_PIP->onCommentFragmentPaused(Ljava/lang/Object;)V",
