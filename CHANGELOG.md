@@ -5,6 +5,28 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.7](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.6...v2.2.7) (2026-12-30)
+
+### Bug Fixes
+* **Tap-to-Top & Tap-Again-to-Return (Bottom Navigation & Feed fixes):**
+  * Fixed ProGuard-obfuscated `StaggeredGridLayoutManager` first-visible lookup (`B(int[])`) so Home/subreddit feeds save and restore your exact scroll position instead of returning `{0, 0}`.
+  * Fixed ProGuard-obfuscated `DrawerLayout.LayoutParams.gravity` (`a`) and added horizontal viewport overlap checks so drawer and offscreen `ViewPager` lists never interfere.
+  * Unwrapped `fa.b$d.c` before reading `fa.b.e` when closing the "Go to top" FAB menu.
+  * Hardened `Toolbar` click attachment for Bottom Navigation (clickable toolbar + non-clickable title `TextView`) and restored `id/bottom_toolbar` translation on jump-to-top.
+  * Added **active tab re-tap support** (`HomeActivity$h0.onTabReselected` & `BaseBBCActivity$a.onTabReselected`) so re-tapping the current bottom/top tab triggers two-way Tap-to-Top & Return.
+* **Fixed black `PhotoViewer` Picture-in-Picture (PiP) window:**
+  * Prevented competing players (`Lab/c;.y0` & `Lab/c;.onEvent(Lea/b2;)`) and background feed autoplay (`Lx8/f0;.m()`) from releasing or pausing an active PiP player.
+  * Fixed obfuscated ExoPlayer/PlayerView API calls: `VideoSize` (`b`/`c`), `SimpleExoPlayer` (`x0`/`A0`/`q`), and `ZSimpleExoplayerView` (`v()` hideController), and hid `exo_shutter` while keeping the video surface visible during PiP.
+
+### New Features
+* **Comment Scroll Hovering Mini-Player (PiP) (`Media and tweaks`, `Modern UI`):**
+  * When you open a video post and scroll down into the comments, the playing video automatically minimizes into a rounded, draggable floating PiP overlay with zero re-buffering (`TextureView` handoff via `Player.C`/`Player.K`).
+  * Tap the mini-player to toggle **Back to post (`⤢`)**, **Close (`×`)**, **Play/Pause**, and **Mute/Unmute** controls (auto-hides after 2.5 s). Drag anywhere on screen; position persists across sessions.
+  * Scrolls back up to dock seamlessly into the post header, and strictly tears down playback on close, swipe to another post, fragment pause/destroy, or `CommentActivity` pause/destroy.
+  * Toggle under *Morphe Settings → Media → Comment scroll mini-player (PiP)* (default **ON**).
+
+---
+
 ## [2.2.6](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.5...v2.2.6) (2026-12-30)
 
 ### Bug Fixes

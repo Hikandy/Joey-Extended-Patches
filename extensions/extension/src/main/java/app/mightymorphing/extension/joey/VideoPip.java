@@ -80,6 +80,9 @@ public final class VideoPip {
     private static volatile boolean sExoFieldsDone;
     private static volatile Field sExoViewField;
     private static volatile Field sExoPlayerField;
+    private static volatile Field sExoListField;
+    private static volatile Method sExoReleaseI1Method;
+    private static volatile Field sZsevShutterField;
     private static volatile Field sPvFragField;
     private static volatile Field sPvAppBarField;
     private static volatile Field sJaVExoField;
@@ -387,10 +390,70 @@ public final class VideoPip {
         }
     }
 
-    // ---- ExoPlayer hooks (scoped strictly to PhotoViewer) ----
+    // ---- Protection hooks (prevent competing players from killing PiP) ----
+
+    public static boolean isAnySystemPipActive() {
+        Activity active = sActivePipRef.get();
+        if (active != null && !active.isFinishing()) {
+            if (isActivityInPipApi(active)) return true;
+        }
+        synchronized (SESSIONS) {
+            for (PipSession s : SESSIONS.values()) {
+                if (s != null && (s.inPip || s.enteringPip)) return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean shouldProtectExoHelper(Object exoHelper) {
+        if (exoHelper == null) return false;
+        try {
+            if (CommentVideoPip.isProtectingExoHelper(exoHelper)) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Activity pv = ownerPhotoViewer(exoHelper);
+            if (pv == null) return false;
+            if (isActivityInPipApi(pv)) return true;
+            synchronized (SESSIONS) {
+                PipSession s = SESSIONS.get(pv);
+                return s != null && (s.inPip || s.enteringPip);
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void releaseOtherPlayers(Object currentHelper) {
+        try {
+            ensureReflection();
+            if (sExoListField == null) return;
+            Object listObj = sExoListField.get(null);
+            if (!(listObj instanceof List)) return;
+            List<?> snapshot = new ArrayList<>((List<?>) listObj);
+            for (int i = 0; i < snapshot.size(); i++) {
+                Object other = snapshot.get(i);
+                if (other == null || other == currentHelper) continue;
+                if (shouldProtectExoHelper(other)) continue;
+                releaseExoHelperI1(other);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean shouldBlockCompetingAutoplay(Object holder) {
+        return isAnySystemPipActive();
+    }
+
+    // ---- ExoPlayer hooks (scoped strictly to PhotoViewer, forwarded to CommentVideoPip) ----
 
     public static void onExoStateChanged(Object exoHelper, boolean playWhenReady, int playbackState) {
-        if (exoHelper == null || Build.VERSION.SDK_INT < 26) return;
+        if (exoHelper == null) return;
+        try {
+            CommentVideoPip.onExoStateChanged(exoHelper, playWhenReady, playbackState);
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT < 26) return;
         try {
             Activity pv = ownerPhotoViewer(exoHelper);
             if (pv == null) return;
@@ -411,14 +474,21 @@ public final class VideoPip {
     }
 
     public static void onExoVideoSize(Object exoHelper, Object videoSize) {
-        if (exoHelper == null || videoSize == null || Build.VERSION.SDK_INT < 26) return;
+        if (exoHelper == null || videoSize == null) return;
+        int w = readIntFieldFallback(videoSize, "b", "width");
+        int h = readIntFieldFallback(videoSize, "c", "height");
+        if (w > 0 && h > 0) {
+            try {
+                CommentVideoPip.onExoVideoSize(exoHelper, w, h);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (Build.VERSION.SDK_INT < 26) return;
         try {
             Activity pv = ownerPhotoViewer(exoHelper);
             if (pv == null) return;
             PipSession session = getOrCreateSession(pv);
             session.exoHelperRef = new WeakReference<>(exoHelper);
-            int w = readIntField(videoSize, "width");
-            int h = readIntField(videoSize, "height");
             if (w > 0 && h > 0) {
                 session.videoWidth = w;
                 session.videoHeight = h;
@@ -617,19 +687,63 @@ public final class VideoPip {
         try {
             Object exoHelper = resolveExoHelper(activity, session);
             if (exoHelper != null) {
-                View playerView = (View) sExoViewField.get(exoHelper);
+                ensureReflection();
+                View playerView = sExoViewField == null ? null : (View) sExoViewField.get(exoHelper);
                 if (playerView != null) {
                     if (hide) {
-                        playerView.getClass().getMethod("hideController").invoke(playerView);
-                        playerView.getClass().getMethod("setUseController", boolean.class)
-                                .invoke(playerView, Boolean.FALSE);
+                        try {
+                            playerView.getClass().getMethod("v").invoke(playerView);
+                        } catch (Throwable ignored) {
+                            try {
+                                playerView.getClass().getMethod("hideController").invoke(playerView);
+                            } catch (Throwable ignored2) {
+                            }
+                        }
+                        try {
+                            playerView.getClass().getMethod("setUseController", boolean.class)
+                                    .invoke(playerView, Boolean.FALSE);
+                        } catch (Throwable ignored) {
+                        }
+                        hideShutter(playerView);
+                        playerView.setVisibility(View.VISIBLE);
+                        playerView.setAlpha(1f);
                         playerView.setTranslationX(0f);
                         playerView.setTranslationY(0f);
+                        Object player = readExoPlayer(exoHelper);
+                        if (player != null && session.isPlaying) {
+                            setPlayerPlayWhenReady(player, true);
+                        }
                     } else {
-                        playerView.getClass().getMethod("setUseController", boolean.class)
-                                .invoke(playerView, Boolean.TRUE);
+                        try {
+                            playerView.getClass().getMethod("setUseController", boolean.class)
+                                    .invoke(playerView, Boolean.TRUE);
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void hideShutter(View playerView) {
+        if (playerView == null) return;
+        try {
+            ensureReflection();
+            if (sZsevShutterField != null && sZsevShutterField.getDeclaringClass().isInstance(playerView)) {
+                Object shutter = sZsevShutterField.get(playerView);
+                if (shutter instanceof View) {
+                    ((View) shutter).setVisibility(View.GONE);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            int id = playerView.getResources().getIdentifier("exo_shutter", "id", playerView.getContext().getPackageName());
+            if (id != 0) {
+                View shutter = playerView.findViewById(id);
+                if (shutter != null) shutter.setVisibility(View.GONE);
             }
         } catch (Throwable ignored) {
         }
@@ -781,7 +895,34 @@ public final class VideoPip {
         return vv != null && vv.getVisibility() == View.VISIBLE;
     }
 
-    private static Object readExoPlayer(Object exoHelper) {
+    static void releaseExoHelperG1(Object helper) {
+        if (helper == null) return;
+        try {
+            helper.getClass().getMethod("g1").invoke(helper);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void releaseExoHelperI1(Object helper) {
+        if (helper == null) return;
+        try {
+            ensureReflection();
+            if (sExoReleaseI1Method != null && sExoReleaseI1Method.getDeclaringClass().isInstance(helper)) {
+                sExoReleaseI1Method.invoke(helper);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method m = helper.getClass().getDeclaredMethod("i1");
+            m.setAccessible(true);
+            m.invoke(helper);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static Object readExoPlayer(Object exoHelper) {
+        if (exoHelper == null) return null;
         try {
             ensureReflection();
             return sExoPlayerField == null ? null : sExoPlayerField.get(exoHelper);
@@ -790,32 +931,58 @@ public final class VideoPip {
         }
     }
 
-    private static float readPlayerVolume(Object player) {
+    static float readPlayerVolume(Object player) {
+        if (player == null) return 1f;
         try {
-            Object v = player.getClass().getMethod("getVolume").invoke(player);
+            Object v = player.getClass().getMethod("x0").invoke(player);
             return v instanceof Float ? (Float) v : 1f;
+        } catch (NoSuchMethodException ignored) {
+            try {
+                Object v = player.getClass().getMethod("getVolume").invoke(player);
+                return v instanceof Float ? (Float) v : 1f;
+            } catch (Throwable ignored2) {
+                return 1f;
+            }
         } catch (Throwable ignored) {
             return 1f;
         }
     }
 
-    private static void setPlayerVolume(Object player, float vol) {
+    static void setPlayerVolume(Object player, float vol) {
+        if (player == null) return;
         try {
-            player.getClass().getMethod("setVolume", float.class).invoke(player, vol);
+            player.getClass().getMethod("A0", float.class).invoke(player, vol);
+        } catch (NoSuchMethodException ignored) {
+            try {
+                player.getClass().getMethod("setVolume", float.class).invoke(player, vol);
+            } catch (Throwable ignored2) {
+            }
         } catch (Throwable ignored) {
         }
     }
 
-    private static void setPlayerPlayWhenReady(Object player, boolean play) {
+    static void setPlayerPlayWhenReady(Object player, boolean play) {
+        if (player == null) return;
         try {
-            player.getClass().getMethod("setPlayWhenReady", boolean.class).invoke(player, play);
+            player.getClass().getMethod("q", boolean.class).invoke(player, play);
+        } catch (NoSuchMethodException ignored) {
+            try {
+                player.getClass().getMethod("setPlayWhenReady", boolean.class).invoke(player, play);
+            } catch (Throwable ignored2) {
+            }
         } catch (Throwable ignored) {
         }
     }
 
-    private static int readIntField(Object obj, String name) {
+    static int readIntFieldFallback(Object obj, String primary, String fallback) {
         try {
-            Field f = obj.getClass().getField(name);
+            Field f = obj.getClass().getDeclaredField(primary);
+            f.setAccessible(true);
+            return f.getInt(obj);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Field f = obj.getClass().getField(fallback);
             return f.getInt(obj);
         } catch (Throwable ignored) {
             return 0;
@@ -830,6 +997,15 @@ public final class VideoPip {
                 Class<?> exoCls = Class.forName("ab.c");
                 sExoViewField = declared(exoCls, "i");
                 sExoPlayerField = declared(exoCls, "j");
+                sExoListField = declared(exoCls, "v0");
+                Method i1 = exoCls.getDeclaredMethod("i1");
+                i1.setAccessible(true);
+                sExoReleaseI1Method = i1;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> zsevCls = Class.forName("o.o.joey.CustomViews.ZSimpleExoplayerView");
+                sZsevShutterField = declared(zsevCls, "d");
             } catch (Throwable ignored) {
             }
             try {
@@ -856,7 +1032,7 @@ public final class VideoPip {
 
     // ---- Crisp vector-drawn bitmaps & icons (no APK resource dependency for RemoteAction) ----
 
-    private static Bitmap iconPlay() {
+    static Bitmap iconPlay() {
         if (sIconPlay != null) return sIconPlay;
         Bitmap bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
@@ -871,7 +1047,7 @@ public final class VideoPip {
         return bmp;
     }
 
-    private static Bitmap iconPause() {
+    static Bitmap iconPause() {
         if (sIconPause != null) return sIconPause;
         Bitmap bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
@@ -882,7 +1058,7 @@ public final class VideoPip {
         return bmp;
     }
 
-    private static Bitmap iconUnmuted() {
+    static Bitmap iconUnmuted() {
         if (sIconUnmuted != null) return sIconUnmuted;
         Bitmap bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
@@ -903,7 +1079,7 @@ public final class VideoPip {
         return bmp;
     }
 
-    private static Bitmap iconMuted() {
+    static Bitmap iconMuted() {
         if (sIconMuted != null) return sIconMuted;
         Bitmap bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);

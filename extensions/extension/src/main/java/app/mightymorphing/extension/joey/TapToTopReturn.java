@@ -10,6 +10,9 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 
+import android.widget.ImageButton;
+import android.widget.TextView;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
@@ -26,6 +29,7 @@ public final class TapToTopReturn {
 
     private static final int TAG_TOOLBAR_ATTACHED = 0x4d4f0101;
     private static final int TAG_RV_LISTENER_ATTACHED = 0x4d4f0102;
+    private static final int TAG_TITLE_ATTACHED = 0x4d4f0103;
     private static final int SMOOTH_SCROLL_MAX_POS = 12;
 
     private static volatile Boolean sEnabled;
@@ -36,6 +40,7 @@ public final class TapToTopReturn {
     private static volatile Field sBaseToolbarField;
     private static volatile boolean sFabMenuFieldDone;
     private static volatile Field sFabMenuField;
+    private static volatile Field sFabOuterField;
     private static volatile Method sFabMenuCloseMethod;
 
     private TapToTopReturn() {
@@ -127,14 +132,46 @@ public final class TapToTopReturn {
             if (isExcludedActivity(activity)) return;
             View toolbar = findToolbar(activity);
             if (toolbar == null) return;
-            if (Boolean.TRUE.equals(toolbar.getTag(TAG_TOOLBAR_ATTACHED))) return;
-            toolbar.setTag(TAG_TOOLBAR_ATTACHED, Boolean.TRUE);
-            toolbar.setOnClickListener(v -> {
+            View.OnClickListener clickListener = v -> {
                 if (isEnabled(activity)) {
                     handleTap(activity, v);
                 }
-            });
+            };
+            toolbar.setClickable(true);
+            if (!Boolean.TRUE.equals(toolbar.getTag(TAG_TOOLBAR_ATTACHED))) {
+                toolbar.setTag(TAG_TOOLBAR_ATTACHED, Boolean.TRUE);
+                toolbar.setOnClickListener(clickListener);
+            }
+            if (toolbar instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) toolbar;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    View child = vg.getChildAt(i);
+                    if (child instanceof TextView
+                            && !(child instanceof ImageButton)
+                            && !child.hasOnClickListeners()
+                            && !Boolean.TRUE.equals(child.getTag(TAG_TITLE_ATTACHED))) {
+                        child.setTag(TAG_TITLE_ATTACHED, Boolean.TRUE);
+                        child.setClickable(true);
+                        child.setOnClickListener(clickListener);
+                    }
+                }
+            }
         } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean onTabReselected(Object listener, Object tab) {
+        if (listener == null) return false;
+        try {
+            Field f = listener.getClass().getDeclaredField("a");
+            f.setAccessible(true);
+            Object actObj = f.get(listener);
+            if (!(actObj instanceof Activity)) return false;
+            Activity activity = (Activity) actObj;
+            if (activity.isFinishing() || !isEnabled(activity)) return false;
+            return handleTap(activity, null);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -302,6 +339,7 @@ public final class TapToTopReturn {
     private static void closeFabMenu(Object fabHelper) {
         if (fabHelper == null) return;
         try {
+            Object target = fabHelper;
             if (!sFabMenuFieldDone) {
                 sFabMenuFieldDone = true;
                 try {
@@ -311,10 +349,22 @@ public final class TapToTopReturn {
                     sFabMenuField = f;
                 } catch (Throwable ignored) {
                 }
+                try {
+                    Class<?> fabInnerCls = Class.forName("fa.b$d");
+                    Field outer = fabInnerCls.getDeclaredField("c");
+                    outer.setAccessible(true);
+                    sFabOuterField = outer;
+                } catch (Throwable ignored) {
+                }
+            }
+            Field outerField = sFabOuterField;
+            if (outerField != null && outerField.getDeclaringClass().isInstance(target)) {
+                Object unwrapped = outerField.get(target);
+                if (unwrapped != null) target = unwrapped;
             }
             Field f = sFabMenuField;
-            if (f == null) return;
-            Object menu = f.get(fabHelper);
+            if (f == null || !f.getDeclaringClass().isInstance(target)) return;
+            Object menu = f.get(target);
             if (menu == null) return;
             Method close = sFabMenuCloseMethod;
             if (close == null || !close.getDeclaringClass().isInstance(menu)) {
@@ -330,23 +380,32 @@ public final class TapToTopReturn {
         View content = activity.findViewById(android.R.id.content);
         if (content == null) return null;
         float density = activity.getResources().getDisplayMetrics().density;
+        int screenW = activity.getResources().getDisplayMetrics().widthPixels;
         int minHeight = Math.round(100f * density);
+        int minOverlapW = Math.max(1, screenW / 3);
         View[] best = new View[1];
         int[] bestArea = new int[1];
         Rect rect = new Rect();
-        collectBestRecyclerView(content, rect, minHeight, best, bestArea);
+        collectBestRecyclerView(content, rect, minHeight, screenW, minOverlapW, best, bestArea);
         return best[0];
     }
 
-    private static void collectBestRecyclerView(View v, Rect rect, int minHeight, View[] best, int[] bestArea) {
+    private static void collectBestRecyclerView(View v, Rect rect, int minHeight,
+                                                int screenW, int minOverlapW,
+                                                View[] best, int[] bestArea) {
         if (v == null || !v.isShown() || v.getVisibility() != View.VISIBLE) return;
         if (isRecyclerView(v)) {
             if (canLayoutManagerScrollVertically(v) && getAdapterItemCount(v) > 0) {
                 if (v.getGlobalVisibleRect(rect) && rect.height() >= minHeight) {
-                    int area = rect.width() * rect.height();
-                    if (area > bestArea[0]) {
-                        bestArea[0] = area;
-                        best[0] = v;
+                    int overlapLeft = Math.max(0, rect.left);
+                    int overlapRight = Math.min(screenW, rect.right);
+                    int overlapW = overlapRight - overlapLeft;
+                    if (rect.right > 0 && rect.left < screenW && overlapW >= minOverlapW) {
+                        int area = overlapW * rect.height();
+                        if (area > bestArea[0]) {
+                            bestArea[0] = area;
+                            best[0] = v;
+                        }
                     }
                 }
             }
@@ -357,8 +416,8 @@ public final class TapToTopReturn {
         boolean isDrawer = isDrawerLayout(vg);
         for (int i = 0; i < vg.getChildCount(); i++) {
             View child = vg.getChildAt(i);
-            if (isDrawer && isDrawerPanel(child)) continue;
-            collectBestRecyclerView(child, rect, minHeight, best, bestArea);
+            if (isDrawer && i > 0 && isDrawerPanel(child)) continue;
+            collectBestRecyclerView(child, rect, minHeight, screenW, minOverlapW, best, bestArea);
         }
     }
 
@@ -380,14 +439,27 @@ public final class TapToTopReturn {
         if (child == null) return false;
         ViewGroup.LayoutParams lp = child.getLayoutParams();
         if (lp == null) return false;
+        int raw = 0;
+        boolean found = false;
         try {
             Field g = lp.getClass().getField("gravity");
-            int grav = g.getInt(lp) & Gravity.HORIZONTAL_GRAVITY_MASK;
-            return grav == Gravity.START || grav == Gravity.END
-                    || grav == Gravity.LEFT || grav == Gravity.RIGHT;
+            raw = g.getInt(lp);
+            found = true;
         } catch (Throwable ignored) {
-            return false;
         }
+        if (!found) {
+            try {
+                // ProGuard-obfuscated DrawerLayout$LayoutParams.gravity
+                Field a = lp.getClass().getField("a");
+                raw = a.getInt(lp);
+                found = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!found) return false;
+        int grav = raw & Gravity.HORIZONTAL_GRAVITY_MASK;
+        return grav == Gravity.START || grav == Gravity.END
+                || grav == Gravity.LEFT || grav == Gravity.RIGHT;
     }
 
     private static Object getLayoutManager(View rv) {
@@ -430,8 +502,15 @@ public final class TapToTopReturn {
                 Object res = m.invoke(lm);
                 if (res instanceof Integer) firstPos = (Integer) res;
             } catch (NoSuchMethodException ignored) {
-                Method m = lm.getClass().getMethod("findFirstVisibleItemPositions", int[].class);
-                Object res = m.invoke(lm, (Object) null);
+                Object res = null;
+                try {
+                    // ProGuard-obfuscated StaggeredGridLayoutManager.findFirstVisibleItemPositions(int[])
+                    Method m = lm.getClass().getMethod("B", int[].class);
+                    res = m.invoke(lm, (Object) null);
+                } catch (NoSuchMethodException ignoredObf) {
+                    Method m = lm.getClass().getMethod("findFirstVisibleItemPositions", int[].class);
+                    res = m.invoke(lm, (Object) null);
+                }
                 if (res instanceof int[]) {
                     int[] positions = (int[]) res;
                     int min = Integer.MAX_VALUE;
@@ -495,6 +574,16 @@ public final class TapToTopReturn {
             View content = activity.findViewById(android.R.id.content);
             if (content instanceof ViewGroup) {
                 expandAppBarsRec((ViewGroup) content);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            int id = activity.getResources().getIdentifier("bottom_toolbar", "id", activity.getPackageName());
+            if (id != 0) {
+                View bottom = activity.findViewById(id);
+                if (bottom != null && bottom.getTranslationY() != 0f) {
+                    bottom.animate().translationY(0f).setDuration(180L).start();
+                }
             }
         } catch (Throwable ignored) {
         }

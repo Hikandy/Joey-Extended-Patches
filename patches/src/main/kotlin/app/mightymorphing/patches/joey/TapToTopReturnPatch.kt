@@ -37,6 +37,20 @@ private object JumpToTopFabClickFingerprint : Fingerprint(
     parameters = listOf("Landroid/view/View;"),
 )
 
+private object HomeTabReselectedFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/HomeActivity\$h0;",
+    name = "onTabReselected",
+    returnType = "V",
+    parameters = listOf("Lcom/google/android/material/tabs/TabLayout\$Tab;"),
+)
+
+private object BbcTabReselectedFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/BaseBBCActivity\$a;",
+    name = "onTabReselected",
+    returnType = "V",
+    parameters = listOf("Lcom/google/android/material/tabs/TabLayout\$Tab;"),
+)
+
 /**
  * Apollo-style Tap-to-Top & Tap-Again-to-Return.
  * Hooks Toolbar setup (BaseActivity.M2, CommentActivity.onCreate) and Joey's "Go to top" FAB (Lfa/b$d;.a).
@@ -77,5 +91,20 @@ internal val tapToTopReturnHooksPatch = bytecodePatch {
             """,
             ExternalLabel("morphe_orig_goto_top", origFirst),
         )
+
+        for (fp in listOf(HomeTabReselectedFingerprint, BbcTabReselectedFingerprint)) {
+            val m = fp.method
+            val first = m.instructions[0]
+            m.insertAt(
+                0,
+                """
+                invoke-static {p0, p1}, $TAP_TO_TOP->onTabReselected(Ljava/lang/Object;Ljava/lang/Object;)Z
+                move-result v0
+                if-eqz v0, :morphe_orig_tab_reselect
+                return-void
+                """,
+                ExternalLabel("morphe_orig_tab_reselect", first),
+            )
+        }
     }
 }

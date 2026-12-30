@@ -17,6 +17,7 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import org.w3c.dom.Element
 
 private const val VIDEO_PIP = "Lapp/mightymorphing/extension/joey/VideoPip;"
+private const val COMMENT_PIP = "Lapp/mightymorphing/extension/joey/CommentVideoPip;"
 private const val PHOTO_VIEWER_DESC = "Lo/o/joey/Activities/PhotoViewer;"
 
 private val videoPipManifestPatch = resourcePatch {
@@ -82,6 +83,76 @@ private object PipExoVideoSizeFingerprint : Fingerprint(
     name = "m",
     returnType = "V",
     parameters = listOf("Lcom/google/android/exoplayer2/video/VideoSize;"),
+)
+
+private object PipExoReleaseOthersFingerprint : Fingerprint(
+    definingClass = "Lab/c;",
+    name = "y0",
+    returnType = "V",
+    parameters = listOf("Lab/c;"),
+)
+
+private object PipExoOtherPlayEventFingerprint : Fingerprint(
+    definingClass = "Lab/c;",
+    name = "onEvent",
+    returnType = "V",
+    parameters = listOf("Lea/b2;"),
+)
+
+private object PipFeedAutoplayStartFingerprint : Fingerprint(
+    definingClass = "Lx8/f0;",
+    name = "m",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipHolderPauseFingerprint : Fingerprint(
+    definingClass = "Lx8/f0;",
+    name = "o",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipHolderResetFingerprint : Fingerprint(
+    definingClass = "Lx8/f0;",
+    name = "t",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipActivityPauseFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/CommentActivity;",
+    name = "onPause",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipActivityDestroyFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/CommentActivity;",
+    name = "onDestroy",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipFragmentCreatedFingerprint : Fingerprint(
+    definingClass = "Lja/h;",
+    name = "onActivityCreated",
+    returnType = "V",
+    parameters = listOf("Landroid/os/Bundle;"),
+)
+
+private object CommentPipFragmentPauseFingerprint : Fingerprint(
+    definingClass = "Lja/h;",
+    name = "onPause",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object CommentPipFragmentDestroyViewFingerprint : Fingerprint(
+    definingClass = "Lja/h;",
+    name = "onDestroyView",
+    returnType = "V",
+    parameters = emptyList(),
 )
 
 /**
@@ -212,6 +283,88 @@ internal val videoPipHooksPatch = bytecodePatch {
         PipExoVideoSizeFingerprint.method.insertAt(
             0,
             "invoke-static {p0, p1}, $VIDEO_PIP->onExoVideoSize(Ljava/lang/Object;Ljava/lang/Object;)V",
+        )
+
+        // Lab/c;.y0(Lab/c;) — skip releasing players protected by system PiP or CommentVideoPip.
+        PipExoReleaseOthersFingerprint.method.setBody(
+            1,
+            """
+            invoke-static {p0}, $VIDEO_PIP->releaseOtherPlayers(Ljava/lang/Object;)V
+            return-void
+            """,
+        )
+
+        // Lab/c;.onEvent(Lea/b2;) — ignore pause-other-player events for protected PiP players.
+        val otherPlay = PipExoOtherPlayEventFingerprint.method
+        val otherPlayFirst = otherPlay.instructions[0]
+        otherPlay.insertAt(
+            0,
+            """
+            invoke-static {p0}, $VIDEO_PIP->shouldProtectExoHelper(Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :morphe_pip_allow_event
+            return-void
+            """,
+            ExternalLabel("morphe_pip_allow_event", otherPlayFirst),
+        )
+
+        // Lx8/f0;.m() — block competing feed autoplay while system PiP is active.
+        val feedStart = PipFeedAutoplayStartFingerprint.method
+        val feedStartFirst = feedStart.instructions[0]
+        feedStart.insertAt(
+            0,
+            """
+            invoke-static {p0}, $VIDEO_PIP->shouldBlockCompetingAutoplay(Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :morphe_pip_allow_feed_start
+            return-void
+            """,
+            ExternalLabel("morphe_pip_allow_feed_start", feedStartFirst),
+        )
+
+        // Lx8/f0;.o() — auto-minimize & keep playing when CommentActivity video header scrolls away.
+        val holderPause = CommentPipHolderPauseFingerprint.method
+        val holderPauseFirst = holderPause.instructions[0]
+        holderPause.insertAt(
+            0,
+            """
+            invoke-static {p0}, $COMMENT_PIP->shouldKeepPlayingOnDetach(Ljava/lang/Object;)Z
+            move-result v0
+            if-eqz v0, :morphe_comment_pip_orig_pause
+            return-void
+            """,
+            ExternalLabel("morphe_comment_pip_orig_pause", holderPauseFirst),
+        )
+
+        // Lx8/f0;.t() — cleanly dismiss floating mini-player before holder reset.
+        CommentPipHolderResetFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onHolderReset(Ljava/lang/Object;)V",
+        )
+
+        // CommentActivity.onPause / onDestroy — strictly tear down floating mini-player (registers=1 on onPause).
+        CommentPipActivityPauseFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onActivityStopped(Landroid/app/Activity;)V",
+        )
+        CommentPipActivityDestroyFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onActivityStopped(Landroid/app/Activity;)V",
+        )
+
+        // Lja/h;.onActivityCreated / onPause / onDestroyView — attach scroll watcher & tear down.
+        val fragCreated = CommentPipFragmentCreatedFingerprint.method
+        fragCreated.insertAt(
+            fragCreated.instructions.lastIndex,
+            "invoke-static {p0}, $COMMENT_PIP->attachCommentFragment(Ljava/lang/Object;)V",
+        )
+        CommentPipFragmentPauseFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onCommentFragmentPaused(Ljava/lang/Object;)V",
+        )
+        CommentPipFragmentDestroyViewFingerprint.method.insertAt(
+            0,
+            "invoke-static {p0}, $COMMENT_PIP->onCommentFragmentPaused(Ljava/lang/Object;)V",
         )
     }
 }
