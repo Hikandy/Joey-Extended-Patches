@@ -62,12 +62,50 @@ public final class ViewerDock {
 
     private static final int BASE_PAD = 0x4d4f0048;
     private static final int BACK_TAG = 0x4d4f0049;
+    private static final int PIP_TAG = 0x4d4f004a;
 
     private ViewerDock() {
     }
 
     public static boolean owns(Activity activity) {
         return activity != null && ATTACHED.containsKey(activity);
+    }
+
+    static void onPipModeChanged(Activity activity, boolean inPip) {
+        if (activity == null) return;
+        try {
+            for (Dock dock : docks(activity)) {
+                if (dock.motion != null) {
+                    dock.motion.cancel();
+                    dock.motion = null;
+                }
+                dock.fading = false;
+                dock.waiting = false;
+                activity.getWindow().getDecorView().removeCallbacks(dock);
+                if (inPip) {
+                    conceal(dock.actions);
+                    conceal(dock.playback);
+                    conceal(dock.shade);
+                    conceal(dock.back);
+                    conceal(dock.pip);
+                    conceal(dock.metaBadge);
+                } else {
+                    dock.shown = true;
+                    hold(dock.actions);
+                    hold(dock.shell);
+                    hold(dock.shade);
+                    hold(dock.back);
+                    if (dock.videoOpen && !dock.isAlbum && VideoPip.isSupportedAndEnabled(activity)) {
+                        hold(dock.pip);
+                    } else if (dock.pip != null) {
+                        dock.pip.setVisibility(View.GONE);
+                    }
+                    hold(dock.metaBadge);
+                    dock.schedule();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     static View backButton(Activity activity) {
@@ -209,6 +247,15 @@ public final class ViewerDock {
             }
             layoutChanged = true;
         }
+        if (VideoPip.isInPip(activity)) {
+            conceal(actions);
+            conceal(dock.playback);
+            conceal(dock.shade);
+            conceal(dock.back);
+            conceal(dock.pip);
+            conceal(dock.metaBadge);
+            return false;
+        }
         if (!layoutChanged && dock.fastCheck(page)) {
             return false;
         }
@@ -262,6 +309,15 @@ public final class ViewerDock {
             placeBack(activity, dock);
             dock.backChecked = true;
         }
+        if (videoOpen && !isAlbum && VideoPip.isSupportedAndEnabled(activity)
+                && (dock.pip == null || !dock.pip.isAttachedToWindow() || layoutChanged || videoStateChanged)) {
+            placePip(activity, dock);
+            dock.pipChecked = true;
+        }
+        if ((!videoOpen || isAlbum || !VideoPip.isSupportedAndEnabled(activity))
+                && dock.pip != null && dock.pip.getVisibility() != View.GONE) {
+            dock.pip.setVisibility(View.GONE);
+        }
         if (dock.metaBadge != null && (layoutChanged || videoStateChanged)) {
             ImageMetadata.positionBadge(activity, page, dock.metaBadge, isAlbum, dock.back);
         }
@@ -280,6 +336,9 @@ public final class ViewerDock {
             hold(dock.shell);
             hold(dock.shade);
             hold(dock.back);
+            if (videoOpen && !isAlbum && VideoPip.isSupportedAndEnabled(activity)) {
+                hold(dock.pip);
+            }
             hold(dock.metaBadge);
         }
         if (!isAlbum && dock.shown && !dock.fading && !dock.waiting && videoOpen) {
@@ -294,6 +353,7 @@ public final class ViewerDock {
             conceal(dock.playback);
             conceal(dock.shade);
             conceal(dock.back);
+            conceal(dock.pip);
             conceal(dock.metaBadge);
         }
         return moved;
@@ -428,6 +488,29 @@ public final class ViewerDock {
         ((FrameLayout) content).addView(button, place);
         decor.setTag(BACK_TAG, button);
         dock.back = button;
+    }
+
+    /** A round PiP button at the top right, fading in and out with the other controls. */
+    private static void placePip(Activity activity, Dock dock) {
+        View decor = activity.getWindow().getDecorView();
+        Object kept = decor.getTag(PIP_TAG);
+        if (kept instanceof View && ((View) kept).getParent() != null) {
+            dock.pip = (View) kept;
+            return;
+        }
+        View content = activity.findViewById(android.R.id.content);
+        if (!(content instanceof FrameLayout)) return;
+        float density = activity.getResources().getDisplayMetrics().density;
+        android.widget.ImageView button = VideoPip.createPipButton(activity);
+        int size = Math.round(44 * density);
+        FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.END);
+        int bar = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
+        int inset = bar > 0 ? activity.getResources().getDimensionPixelSize(bar) : 0;
+        place.topMargin = inset + Math.round(8 * density);
+        place.rightMargin = Math.round(12 * density);
+        ((FrameLayout) content).addView(button, place);
+        decor.setTag(PIP_TAG, button);
+        dock.pip = button;
     }
 
     private static final class BackArrow extends android.graphics.drawable.Drawable {
@@ -601,12 +684,14 @@ public final class ViewerDock {
         View shade;
         View shadeHost;
         View back;
+        View pip;
         View metaBadge;
         View toolbar;
         int row;
         boolean gesturesApplied;
         boolean videoOpen;
         boolean backChecked;
+        boolean pipChecked;
         boolean shown = true;
         boolean waiting;
         boolean fading;
@@ -635,6 +720,8 @@ public final class ViewerDock {
             if (open) {
                 if (playback != null && !playback.isAttachedToWindow()) return false;
                 if (!isAlbum && (!backChecked || (back != null && !back.isAttachedToWindow()))) return false;
+                if (!isAlbum && VideoPip.isSupportedAndEnabled(activity)
+                        && (!pipChecked || (pip != null && !pip.isAttachedToWindow()))) return false;
                 if (playback != null) {
                     int h = actions.getHeight();
                     if (h > 0 && h < maxRow && h != row) return false;
@@ -658,6 +745,7 @@ public final class ViewerDock {
             if (!fading) {
                 if (shown) {
                     if (!isPlanted(shade) || !isPlanted(back) || !isPlanted(metaBadge)) return false;
+                    if (!isAlbum && open && VideoPip.isSupportedAndEnabled(activity) && !isPlanted(pip)) return false;
                     if (!isAlbum && !waiting && open) {
                         long now = android.os.SystemClock.uptimeMillis();
                         if (now - lastPlayCheck >= PLAY_POLL_MS) {
@@ -667,7 +755,7 @@ public final class ViewerDock {
                 } else {
                     if (!isConcealed(actions) || !isConcealed(playback)
                             || !isConcealed(shade) || !isConcealed(back)
-                            || !isConcealed(metaBadge)) return false;
+                            || !isConcealed(pip) || !isConcealed(metaBadge)) return false;
                 }
             }
             return true;
@@ -686,6 +774,9 @@ public final class ViewerDock {
             reveal(actions);
             reveal(playback);
             reveal(back);
+            if (videoOpen && !isAlbum && VideoPip.isSupportedAndEnabled(activity)) {
+                reveal(pip);
+            }
             reveal(metaBadge);
             schedule();
         }
@@ -696,7 +787,7 @@ public final class ViewerDock {
             waiting = false;
             fading = true;
             activity.getWindow().getDecorView().removeCallbacks(this);
-            fade(shade, actions, playback, back, metaBadge);
+            fade(shade, actions, playback, back, pip, metaBadge);
         }
 
         void schedule() {
@@ -754,7 +845,8 @@ public final class ViewerDock {
         }
 
         boolean onChrome(MotionEvent event) {
-            return hits(actions, event) || hits(playback, event) || hits(back, event) || hits(metaBadge, event);
+            return hits(actions, event) || hits(playback, event) || hits(back, event)
+                    || hits(pip, event) || hits(metaBadge, event);
         }
 
         private boolean hits(View view, MotionEvent event) {

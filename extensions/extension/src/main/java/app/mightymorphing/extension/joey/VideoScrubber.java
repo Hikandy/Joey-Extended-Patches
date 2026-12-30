@@ -134,6 +134,7 @@ public final class VideoScrubber {
         if (activity == null || event == null) return false;
         try {
             if (!isEnabled(activity)) return false;
+            if (VideoPip.isInPip(activity)) return false;
             if (activity.isFinishing() || isAlbumActivity(activity.getClass())) return false;
             Session session = getOrCreateSession(activity);
             if (session.canceling) return false;

@@ -5,6 +5,25 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.5](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.4...v2.2.5) (2026-12-30)
+
+### New Features (Apollo for Reddit Pack)
+* **Tap-to-Top & Tap-Again-to-Return (`Media and tweaks`, `Modern UI`):**
+  * Tap the empty/title area of the toolbar or Joey's "Go to top" FAB to jump straight to the top of any feed, comment thread, profile, search, or inbox list — tap a second time to jump back to your exact previous scroll position and offset.
+  * Automatically clears the saved return anchor on manual drag/fling scrolling away from the top, clamps safely if list items shrink, expands the `AppBarLayout` on scroll-to-top, and uses smooth scroll near the top / instant jump from deep lists.
+  * Toggleable under *Morphe Settings → Navigation & Comments → Tap-to-top & return* (default **ON**).
+* **Collapse-to-Root & Draggable Floating Comment Jump Button (`Media and tweaks`, `Modern UI`):**
+  * **Collapse to root:** Adds a *"Collapse to root"* tile to the comment `⋮` overflow bottom sheet (for nested replies) and enables long-pressing the ancestor arrow icon to collapse the entire enclosing top-level thread, scrolling up to the collapsed root if it sits above the viewport.
+  * **Draggable floating comment jump button:** A theme-aware circular chevron overlay in comments — tap to jump to the next top-level comment, long-press to jump to the previous top-level comment (or post top), and drag anywhere on screen to reposition (normalized coordinates persist across sessions and clear Joey's bottom `stream_container` navigator bar and gesture insets).
+  * Toggleable under *Morphe Settings → Navigation & Comments → Collapse to root* and *Floating comment jump button* (both default **ON**).
+* **Picture-in-Picture (PiP) for Video Posts (`Media and tweaks`, `Modern UI`):**
+  * Adds `android:supportsPictureInPicture="true"` on `PhotoViewer`, a crisp top-right circular PiP button (Modern UI via `ViewerDock` and Classic Joey overlay), optional auto-enter on Home (with Android 12+ `setAutoEnterEnabled` / `setSeamlessResizeEnabled`), aspect-ratio clamping inside Android's safe `[0.42, 2.38]` bounds, and bitmap-rendered `RemoteAction` **Play/Pause** and **Mute/Unmute** controls.
+  * Keeps ExoPlayer playing seamlessly through `onPause()` when entering/in PiP, cleanly hides all overlays/controllers, blocks `VideoScrubber` touches while in PiP, finishes superseded PiP windows, and strictly releases ExoPlayer on `onStop()` so dismissed PiP never leaks audio or battery.
+  * Toggleable under *Morphe Settings → Media → Video Picture-in-Picture (PiP)* and *Auto-enter PiP on Home* (both default **ON**).
+* **Zero background battery overhead:** All three features are 100% UI/event-driven with no background services, polling, or timers; all preferences live in `mighty_morphing` so Morphe Backup includes them automatically.
+
+---
+
 ## [2.2.4](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.3...v2.2.4) (2026-12-30)
 
 ### New Features & Privacy

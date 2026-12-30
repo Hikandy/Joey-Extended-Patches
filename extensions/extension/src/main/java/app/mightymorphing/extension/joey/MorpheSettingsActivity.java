@@ -258,6 +258,20 @@ public final class MorpheSettingsActivity extends Activity {
                     "Drag horizontally across videos and GIFs to seek smoothly",
                     VideoScrubber.isEnabled(activity),
                     (btn, checked) -> VideoScrubber.setEnabled(activity, checked)));
+            boolean pipEnabled = VideoPip.isEnabled(activity);
+            View pipAutoEnter = toggleRow(activity, "Auto-enter PiP on Home",
+                    "Automatically shrink playing videos into PiP when leaving the app",
+                    VideoPip.isAutoEnterEnabled(activity),
+                    (btn, checked) -> VideoPip.setAutoEnterEnabled(activity, checked));
+            setRowEnabled(pipAutoEnter, pipEnabled);
+            media.addView(toggleRow(activity, "Video Picture-in-Picture (PiP)",
+                    "Pop playing videos into a floating PiP window with Play/Pause and Mute controls",
+                    pipEnabled,
+                    (btn, checked) -> {
+                        VideoPip.setEnabled(activity, checked);
+                        setRowEnabled(pipAutoEnter, checked);
+                    }));
+            media.addView(pipAutoEnter);
             media.addView(toggleRow(activity, "Imgur albums in viewer",
                     "Open Imgur albums and galleries inside Joey instead of the browser",
                     ModernUi.imgurViewer(activity),
@@ -327,6 +341,25 @@ public final class MorpheSettingsActivity extends Activity {
                     tagCount + (tagCount == 1 ? " tag saved" : " tags saved"),
                     () -> UserBadges.showTagManager(activity)));
             column.addView(linksAndUsers);
+
+            LinearLayout navCard = new LinearLayout(activity);
+            navCard.setOrientation(LinearLayout.VERTICAL);
+            applyCardContainer(navCard, activity, density);
+            navCard.setLayoutParams(cardLayoutParams(activity, density));
+            navCard.addView(sectionTitle(activity, "Navigation & Comments"));
+            navCard.addView(toggleRow(activity, "Tap-to-top & return",
+                    "Tap the toolbar or Go-to-top button to jump to the top, and tap again to return to where you were",
+                    TapToTopReturn.isEnabled(activity),
+                    (btn, checked) -> TapToTopReturn.setEnabled(activity, checked)));
+            navCard.addView(toggleRow(activity, "Collapse to root",
+                    "Adds Collapse to root to the comment menu and long-press on the parent arrow",
+                    CommentNavigation.isCollapseToRootEnabled(activity),
+                    (btn, checked) -> CommentNavigation.setCollapseToRootEnabled(activity, checked)));
+            navCard.addView(toggleRow(activity, "Floating comment jump button",
+                    "Draggable button in comments: tap for next top-level comment, long-press for previous",
+                    CommentNavigation.isJumpButtonEnabled(activity),
+                    (btn, checked) -> CommentNavigation.setJumpButtonEnabled(activity, checked)));
+            column.addView(navCard);
         }
         if (MorpheSettings.modernUiControls()) {
             LinearLayout themeCard = new LinearLayout(activity);
