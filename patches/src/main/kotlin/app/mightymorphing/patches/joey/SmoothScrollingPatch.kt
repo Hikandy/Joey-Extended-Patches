@@ -126,6 +126,40 @@ private object SmoothCommentActivityResumeFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
+private object FuzzyMemoryCacheGetFingerprint : Fingerprint(
+    definingClass = "La5/a;",
+    name = "a",
+    returnType = "Landroid/graphics/Bitmap;",
+    parameters = listOf("Ljava/lang/String;"),
+)
+
+private object FuzzyMemoryCachePutFingerprint : Fingerprint(
+    definingClass = "La5/a;",
+    name = "c",
+    returnType = "Z",
+    parameters = listOf("Ljava/lang/String;", "Landroid/graphics/Bitmap;"),
+)
+
+private object FuzzyMemoryCacheClearFingerprint : Fingerprint(
+    definingClass = "La5/a;",
+    name = "clear",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object FeedImageLoaderDisplayFingerprint : Fingerprint(
+    definingClass = "Lz9/h;",
+    name = "d",
+    returnType = "V",
+    parameters = listOf(
+        "Landroid/widget/ImageView;",
+        "Ljava/lang/String;",
+        "Lz9/d\$b;",
+        "Li5/c;",
+        "Z",
+    ),
+)
+
 /**
  * Smooth-scrolling hooks for 120 Hz feeds and comments: UIL RAM caching, decode priority/pool,
  * cache fade-in skip, TextureView readback skip, deferred drag autoplay, mark-as-read batching,
@@ -364,6 +398,47 @@ internal val smoothScrollingHooksPatch = bytecodePatch {
             insertAt(
                 instructions.lastIndex,
                 "invoke-static {p0}, $SMOOTH->applyHighRefreshRate(Landroid/app/Activity;)V",
+            )
+        }
+
+        // 13. O(1) fuzzy same-URL lookup on UIL FuzzyKeyMemoryCache (La5/a;).
+        writeBody(
+            FuzzyMemoryCacheGetFingerprint.method,
+            3,
+            """
+            iget-object v0, p0, La5/a;->a:Lz4/a;
+            invoke-interface {v0, p1}, Lz4/a;->a(Ljava/lang/String;)Landroid/graphics/Bitmap;
+            move-result-object v0
+            invoke-static {p0, p1, v0}, $SMOOTH->resolveCachedBitmap(Ljava/lang/Object;Ljava/lang/String;Landroid/graphics/Bitmap;)Landroid/graphics/Bitmap;
+            move-result-object v0
+            return-object v0
+            """,
+        )
+        FuzzyMemoryCachePutFingerprint.method.apply {
+            val putIdx = indexOfReference("Lz4/a;->c(Ljava/lang/String;Landroid/graphics/Bitmap;)Z")
+            insertAt(
+                putIdx,
+                "invoke-static {p1}, $SMOOTH->onMemoryCachePut(Ljava/lang/String;)V",
+            )
+        }
+        FuzzyMemoryCacheClearFingerprint.method.insertAt(
+            0,
+            "invoke-static {}, $SMOOTH->onMemoryCacheClear()V",
+        )
+
+        // 14. 0 ms synchronous RAM-cache display short-circuit on Lz9/h;.d.
+        FeedImageLoaderDisplayFingerprint.method.apply {
+            val setTagIdx = indexOfReference("Landroid/view/View;->setTag(ILjava/lang/Object;)V")
+            val nextInsn = instructions[setTagIdx + 1]
+            insertAt(
+                setTagIdx + 1,
+                """
+                invoke-static {p1, p2, p4, p5}, $SMOOTH->tryDisplayFromMemoryCache(Landroid/widget/ImageView;Ljava/lang/String;Ljava/lang/Object;Z)Z
+                move-result v0
+                if-eqz v0, :morphe_orig_z9_h_d
+                return-void
+                """,
+                ExternalLabel("morphe_orig_z9_h_d", nextInsn),
             )
         }
     }

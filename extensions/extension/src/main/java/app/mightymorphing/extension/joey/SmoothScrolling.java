@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -13,8 +14,10 @@ import android.os.MessageQueue;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.ImageView;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
@@ -26,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -57,6 +61,7 @@ public final class SmoothScrolling {
     static final int PRELOAD_DOWN_COUNT = 4;
     static final int PRELOAD_UP_COUNT = 3;
     static final int MAX_PRELOAD_CACHE = 96;
+    static final int MAX_URL_KEY_INDEX = 512;
     static final int MAX_PENDING_READ_POSITIONS = 64;
     static final int FEED_ITEM_CACHE_SIZE = 12;
     static final int FEED_POOL_MAX = 20;
@@ -80,6 +85,7 @@ public final class SmoothScrolling {
 
     private static final WeakHashMap<Object, FeedScrollState> FEED_STATES = new WeakHashMap<>();
     private static final ThreadLocal<int[]> SCRATCH_SPAN_BUF = new ThreadLocal<>();
+    private static final ConcurrentHashMap<String, String> URL_TO_CACHE_KEY = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> PRELOADED_URLS = new LinkedHashMap<String, Boolean>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
@@ -94,8 +100,21 @@ public final class SmoothScrolling {
     private static volatile Method sPaCGetOptions;
     private static volatile Method sLoaderClearMem;
     private static volatile Method sLoaderLoadImage;
+    private static volatile Field sLoaderConfigField;
+    private static volatile Field sConfigMemCacheField;
+    private static volatile Field sFuzzyInnerCacheField;
+    private static volatile Method sMemCacheGet;
     private static volatile Constructor<?> sImageSizeCtor;
     private static volatile Method sSubmissionPreviewUrl;
+    private static volatile Method sSubmissionThumbnails;
+    private static volatile Method sThumbnailsSource;
+    private static volatile Method sThumbSrcHeight;
+    private static volatile Method sThumbSrcWidth;
+    private static volatile Method sSubmissionIsNsfw;
+    private static volatile Method sShowNsfwPreviews;
+    private static volatile Method sFeedColumnWidth;
+    private static volatile Object sHomeFeedType;
+    private static volatile Method sFeedImageStyle;
     private static volatile Method sUrlCacheGet;
     private static volatile Method sUrlCacheTransform;
     private static volatile Field sListenerHostField;
@@ -190,6 +209,7 @@ public final class SmoothScrolling {
         synchronized (FEED_STATES) {
             FEED_STATES.clear();
         }
+        URL_TO_CACHE_KEY.clear();
         SCRATCH_SPAN_BUF.remove();
     }
 
@@ -502,14 +522,17 @@ public final class SmoothScrolling {
             int[] range = computePreloadRange(anchor, total, direction);
             if (range[0] < 0) return;
 
-            int[] targetSize = computePreloadSize(recyclerView);
+            int[] maxBounds = computePreloadMaxBounds(recyclerView);
+            int columnWidth = resolveFeedColumnWidth(maxBounds[0]);
+            boolean is16x9 = isFeedImageStyle16x9();
+            boolean showNsfw = shouldPreloadNsfw();
             if (direction > 0) {
                 for (int i = range[0]; i <= range[1]; i++) {
-                    preloadItem(dataSource, i, targetSize[0], targetSize[1]);
+                    preloadItem(dataSource, i, columnWidth, maxBounds[1], is16x9, showNsfw);
                 }
             } else {
                 for (int i = range[1]; i >= range[0]; i--) {
-                    preloadItem(dataSource, i, targetSize[0], targetSize[1]);
+                    preloadItem(dataSource, i, columnWidth, maxBounds[1], is16x9, showNsfw);
                 }
             }
         } catch (Throwable ignored) {
@@ -567,7 +590,7 @@ public final class SmoothScrolling {
         }
     }
 
-    private static int[] computePreloadSize(Object recyclerView) {
+    private static int[] computePreloadMaxBounds(Object recyclerView) {
         int width = 1080;
         int height = 1920;
         if (recyclerView instanceof View) {
@@ -577,23 +600,322 @@ public final class SmoothScrolling {
                 height = dm.heightPixels > 0 ? dm.heightPixels : width * 2;
             }
         }
-        return new int[]{width, Math.min(height, (width * 4) / 3)};
+        return new int[]{width, Math.max(width, height * 2)};
     }
 
-    private static void preloadItem(Object dataSource, int index, int width, int height) {
+    /** Computes feed card {@code [width, height]} matching {@code Ljc/d;.M()}. */
+    static int[] computeCardDimensions(int columnWidth, int srcWidth, int srcHeight, boolean is16x9, int maxHeight) {
+        int w = columnWidth > 0 ? columnWidth : 1080;
+        int h;
+        if (srcWidth > 0 && srcHeight > 0) {
+            h = (int) (((double) srcHeight / (double) srcWidth) * (double) w);
+        } else if (is16x9) {
+            h = (int) ((w * 9f) / 16f);
+        } else {
+            h = w;
+        }
+        int cap = maxHeight > 0 ? Math.max(w, maxHeight) : Math.max(w, w * 2);
+        if (h < 1) h = 1;
+        if (h > cap) h = cap;
+        return new int[]{w, h};
+    }
+
+    private static void preloadItem(Object dataSource, int index, int columnWidth, int maxHeight,
+                                    boolean is16x9, boolean showNsfw) {
         try {
             Object item = getDataItem(dataSource, index);
             if (item == null) return;
             Class<?> subCls = getSubmissionClass();
             if (subCls == null || !subCls.isInstance(item)) return;
 
+            if (!showNsfw && isSubmissionNsfw(item)) return;
+
             String url = resolvePreviewUrl(item);
             if (url == null || url.isEmpty()) return;
             if (!markUrlPreloaded(url)) return;
 
-            dispatchUilPreload(url, width, height);
+            int[] dims = computePreloadSizeForSubmission(item, columnWidth, maxHeight, is16x9);
+            dispatchUilPreload(url, dims[0], dims[1]);
         } catch (Throwable ignored) {
         }
+    }
+
+    private static int[] computePreloadSizeForSubmission(Object submission, int columnWidth,
+                                                         int maxHeight, boolean is16x9) {
+        int srcW = 0;
+        int srcH = 0;
+        try {
+            Method c0 = sSubmissionThumbnails;
+            if (c0 == null) {
+                c0 = getSubmissionClass().getMethod("c0");
+                sSubmissionThumbnails = c0;
+            }
+            Object thumbs = c0.invoke(submission);
+            if (thumbs != null) {
+                Method r = sThumbnailsSource;
+                if (r == null) {
+                    r = thumbs.getClass().getMethod("r");
+                    sThumbnailsSource = r;
+                }
+                Object src = r.invoke(thumbs);
+                if (src != null) {
+                    Method a = sThumbSrcHeight;
+                    Method c = sThumbSrcWidth;
+                    if (a == null || c == null) {
+                        a = src.getClass().getMethod("a");
+                        c = src.getClass().getMethod("c");
+                        sThumbSrcHeight = a;
+                        sThumbSrcWidth = c;
+                    }
+                    Object hv = a.invoke(src);
+                    Object wv = c.invoke(src);
+                    if (hv instanceof Integer) srcH = (Integer) hv;
+                    if (wv instanceof Integer) srcW = (Integer) wv;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return computeCardDimensions(columnWidth, srcW, srcH, is16x9, maxHeight);
+    }
+
+    private static Object getHomeFeedType() {
+        Object cached = sHomeFeedType;
+        if (cached != null) return cached;
+        try {
+            Class<?> jcl = Class.forName("jc.l");
+            Field f = jcl.getField("e");
+            cached = f.get(null);
+            sHomeFeedType = cached;
+            return cached;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int resolveFeedColumnWidth(int fallbackWidth) {
+        try {
+            Object feedType = getHomeFeedType();
+            if (feedType == null) return fallbackWidth;
+            Method m = sFeedColumnWidth;
+            if (m == null) {
+                Class<?> n0 = Class.forName("zd.n0");
+                m = n0.getMethod("j", Class.forName("jc.l"));
+                sFeedColumnWidth = m;
+            }
+            Object val = m.invoke(null, feedType);
+            if (val instanceof Integer && (Integer) val > 0) {
+                return (Integer) val;
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallbackWidth;
+    }
+
+    private static boolean isFeedImageStyle16x9() {
+        try {
+            Object feedType = getHomeFeedType();
+            if (feedType == null) return false;
+            Method m = sFeedImageStyle;
+            if (m == null) {
+                Class<?> udb = Class.forName("ud.b");
+                m = udb.getMethod("a", Class.forName("jc.l"));
+                sFeedImageStyle = m;
+            }
+            Object style = m.invoke(null, feedType);
+            return style instanceof Enum && "_16_IS_TO_9".equals(((Enum<?>) style).name());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean shouldPreloadNsfw() {
+        try {
+            Method m = sShowNsfwPreviews;
+            if (m == null) {
+                Class<?> udb = Class.forName("ud.b");
+                m = udb.getMethod("p");
+                sShowNsfwPreviews = m;
+            }
+            Object val = m.invoke(null);
+            return val instanceof Boolean && (Boolean) val;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isSubmissionNsfw(Object submission) {
+        try {
+            Method m = sSubmissionIsNsfw;
+            if (m == null) {
+                m = getSubmissionClass().getMethod("i0");
+                sSubmissionIsNsfw = m;
+            }
+            Object val = m.invoke(submission);
+            return Boolean.TRUE.equals(val);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // O(1) fuzzy same-URL RAM cache lookup (La5/a;) & sync display (Lz9/h;.d)
+    // ------------------------------------------------------------------
+
+    static String extractUrlPrefix(String cacheKey) {
+        if (cacheKey == null) return null;
+        int idx = cacheKey.lastIndexOf('_');
+        if (idx <= 0 || idx >= cacheKey.length() - 1) return null;
+        if (parseKeyDimensions(cacheKey) == null) return null;
+        return cacheKey.substring(0, idx + 1);
+    }
+
+    static int[] parseKeyDimensions(String cacheKey) {
+        if (cacheKey == null) return null;
+        int idx = cacheKey.lastIndexOf('_');
+        if (idx <= 0 || idx >= cacheKey.length() - 1) return null;
+        int xIdx = cacheKey.indexOf('x', idx + 1);
+        if (xIdx <= idx + 1 || xIdx >= cacheKey.length() - 1) return null;
+        try {
+            int w = Integer.parseInt(cacheKey.substring(idx + 1, xIdx));
+            int h = Integer.parseInt(cacheKey.substring(xIdx + 1));
+            if (w < 0 || h < 0) return null;
+            return new int[]{w, h};
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    static boolean isAdequateBitmapSize(int bmpW, int bmpH, int reqW, int reqH) {
+        if (bmpW <= 0 || bmpH <= 0) return false;
+        if (reqW <= 0 && reqH <= 0) return true;
+        if (reqW > 0 && bmpW < (reqW * 3) / 4) return false;
+        if (reqH > 0 && bmpH < (reqH * 3) / 4) return false;
+        return true;
+    }
+
+    public static void onMemoryCachePut(String key) {
+        if (!isEnabled() || key == null) return;
+        String prefix = extractUrlPrefix(key);
+        if (prefix == null) return;
+        if (URL_TO_CACHE_KEY.size() >= MAX_URL_KEY_INDEX) {
+            URL_TO_CACHE_KEY.clear();
+        }
+        URL_TO_CACHE_KEY.put(prefix, key);
+    }
+
+    public static void onMemoryCacheClear() {
+        URL_TO_CACHE_KEY.clear();
+    }
+
+    static String lookupFuzzyCandidateKey(String requestedKey) {
+        String prefix = extractUrlPrefix(requestedKey);
+        if (prefix == null) return null;
+        String candidate = URL_TO_CACHE_KEY.get(prefix);
+        if (candidate == null || candidate.equals(requestedKey)) return null;
+        return candidate;
+    }
+
+    public static Bitmap resolveCachedBitmap(Object fuzzyCache, String requestedKey, Bitmap exactHit) {
+        if ((exactHit != null && !exactHit.isRecycled()) || !isEnabled()
+                || fuzzyCache == null || requestedKey == null) {
+            return exactHit;
+        }
+        String prefix = extractUrlPrefix(requestedKey);
+        if (prefix == null) return null;
+        String candidateKey = URL_TO_CACHE_KEY.get(prefix);
+        if (candidateKey == null || candidateKey.equals(requestedKey)) return null;
+        try {
+            Object inner = readFuzzyInnerCache(fuzzyCache);
+            if (inner == null) return null;
+            Bitmap cand = invokeMemCacheGet(inner, candidateKey);
+            if (cand == null || cand.isRecycled()) {
+                URL_TO_CACHE_KEY.remove(prefix, candidateKey);
+                return null;
+            }
+            int[] req = parseKeyDimensions(requestedKey);
+            if (req != null && !isAdequateBitmapSize(cand.getWidth(), cand.getHeight(), req[0], req[1])) {
+                return null;
+            }
+            return cand;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static boolean tryDisplayFromMemoryCache(ImageView iv, String url, Object listener, boolean flag) {
+        if (!isEnabled() || iv == null || url == null || url.isEmpty()) return false;
+        if (listener != null && !"z9.c$a".equals(listener.getClass().getName())) return false;
+        int w = iv.getWidth();
+        int h = iv.getHeight();
+        if (w <= 0 || h <= 0) {
+            ViewGroup.LayoutParams lp = iv.getLayoutParams();
+            if (lp != null) {
+                if (w <= 0 && lp.width > 0) w = lp.width;
+                if (h <= 0 && lp.height > 0) h = lp.height;
+            }
+        }
+        if (w <= 0 && h <= 0) return false;
+        try {
+            Object memCache = getUilMemoryCache();
+            if (memCache == null) return false;
+            Bitmap bmp = invokeMemCacheGet(memCache, url + "_" + w + "x" + h);
+            if (bmp == null || bmp.isRecycled()) return false;
+            if (!isAdequateBitmapSize(bmp.getWidth(), bmp.getHeight(), w, h)) return false;
+            iv.setImageBitmap(bmp);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Object getUilMemoryCache() {
+        try {
+            Method getLoader = sPaCGetLoader;
+            if (getLoader == null) {
+                Class<?> paC = Class.forName("pa.c");
+                getLoader = paC.getMethod("f");
+                sPaCGetLoader = getLoader;
+            }
+            Object loader = getLoader.invoke(null);
+            if (loader == null) return null;
+            Field cfgField = sLoaderConfigField;
+            if (cfgField == null) {
+                cfgField = loader.getClass().getDeclaredField("a");
+                cfgField.setAccessible(true);
+                sLoaderConfigField = cfgField;
+            }
+            Object cfg = cfgField.get(loader);
+            if (cfg == null) return null;
+            Field memField = sConfigMemCacheField;
+            if (memField == null) {
+                memField = cfg.getClass().getDeclaredField("m");
+                memField.setAccessible(true);
+                sConfigMemCacheField = memField;
+            }
+            return memField.get(cfg);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object readFuzzyInnerCache(Object fuzzyCache) throws Exception {
+        Field f = sFuzzyInnerCacheField;
+        if (f == null) {
+            f = fuzzyCache.getClass().getDeclaredField("a");
+            f.setAccessible(true);
+            sFuzzyInnerCacheField = f;
+        }
+        return f.get(fuzzyCache);
+    }
+
+    private static Bitmap invokeMemCacheGet(Object cache, String key) throws Exception {
+        Method m = sMemCacheGet;
+        if (m == null) {
+            m = cache.getClass().getMethod("a", String.class);
+            sMemCacheGet = m;
+        }
+        Object val = m.invoke(cache, key);
+        return val instanceof Bitmap ? (Bitmap) val : null;
     }
 
     private static String resolvePreviewUrl(Object submission) {

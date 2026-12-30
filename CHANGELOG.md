@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.12](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.11...v2.2.12) (2026-12-31)
+
+### Performance & Smoothness
+* **Eliminated preload cache-key mismatches & double image decodes (`SmoothScrolling`, `La5/a;`, `Lz9/h;.d`):**
+  * **Exact feed card preload sizing:** Preloader now computes each post's exact card `(width, height)` using `Thumbnails` source aspect ratio, `Lzd/n0;.j(Ljc/l;.e)` column width, and `16:9` / square fallbacks (mirroring `Ljc/d;.M()`), with an NSFW privacy guard so blurred NSFW posts are never pre-decoded unblurred.
+  * **O(1) fuzzy same-URL RAM cache lookup (`La5/a;`):** Indexes cached `url_` prefixes to their latest `url_WxH` key (bounded to 512 string entries, cleared on `clear()`) so minor padding/margin size differences hit the existing RAM bitmap instead of evicting & re-decoding, while enforcing a 75% minimum dimension guard so tiny thumbnails never satisfy full-screen viewer requests.
+  * **0 ms synchronous RAM-cache display (`Lz9/h;.d`):** Serves already-cached feed card bitmaps directly on the UI thread via `iv.setImageBitmap()`, bypassing background executor hops, disk `File.exists()` checks, and UI re-post allocations.
+
+---
+
 ## [2.2.11](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.10...v2.2.11) (2026-12-31)
 
 ### Performance & Smoothness
