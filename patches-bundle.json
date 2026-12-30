@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-30T19:08:00",
-  "description": "## 2.2.12 — Joey Extended Patches\n\nEliminates **preload cache-key mismatches & double image decodes** so preloaded feed images hit RAM instantly with far fewer Large Object Space GC pauses.\n\n### Performance & Smoothness in 2.2.12\n* **Exact feed card preload sizing (`SmoothScrolling`):** Matches Joey's `Ljc/d;.M()` aspect-ratio math (`Thumbnails` dimensions, `Lzd/n0;.j(Ljc/l;.e)` column width, `16:9` / square fallbacks) and skips unblurred NSFW preloading when NSFW previews are off.\n* **O(1) fuzzy same-URL RAM cache lookup (`La5/a;`):** Indexes `url_` prefixes to their latest `url_WxH` key (bounded to 512 string entries) so slight padding/margin size differences reuse the cached bitmap instead of evicting & re-decoding, guarded by a 75% minimum dimension check.\n* **0 ms synchronous RAM-cache display (`Lz9/h;.d`):** Displays already-cached feed card bitmaps directly on the UI thread via `iv.setImageBitmap()`, bypassing background executor hops, disk checks, and UI re-post allocations.",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.12/patches-2.2.12.mpp",
+  "created_at": "2026-12-30T19:18:35",
+  "description": "## 2.2.13 — Joey Extended Patches\n\nEliminates **mid-scroll bitmap upload stalls & GPU texture cache thrashing** so 120 Hz feed scrolling stays consistently under the 8.33 ms budget.\n\n### Performance & Smoothness in 2.2.13\n* **Background GPU texture pre-upload (`Le5/a;.a` → `Bitmap.prepareToDraw()`):** Pre-uploads decoded feed bitmaps (`<= 2.4 MP`) to Vulkan GPU memory on UIL's background decode thread before cards enter the viewport, removing synchronous CPU→GPU upload spikes on scroll.\n* **1600 px preload height cap & tall-image skip:** Caps ahead-of-scroll preloading at `<= 1600 px` and skips eagerly preloading extra-tall multi-screen posts so Skia's `120 MB` GPU cache stays well below saturation. Tall images still load at full resolution when scrolled on screen or opened in the viewer.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.13/patches-2.2.13.mpp",
   "signature_download_url": "",
-  "version": "2.2.12"
+  "version": "2.2.13"
 }

@@ -61,6 +61,8 @@ public final class SmoothScrolling {
     static final int PRELOAD_DOWN_COUNT = 4;
     static final int PRELOAD_UP_COUNT = 3;
     static final int MAX_PRELOAD_CACHE = 96;
+    static final int MAX_PRELOAD_HEIGHT_PX = 1600;
+    static final int MAX_PREPARE_PIXELS = 2_400_000;
     static final int MAX_URL_KEY_INDEX = 512;
     static final int MAX_PENDING_READ_POSITIONS = 64;
     static final int FEED_ITEM_CACHE_SIZE = 12;
@@ -600,7 +602,30 @@ public final class SmoothScrolling {
                 height = dm.heightPixels > 0 ? dm.heightPixels : width * 2;
             }
         }
-        return new int[]{width, Math.max(width, height * 2)};
+        int cap = Math.max(480, Math.min(MAX_PRELOAD_HEIGHT_PX, height));
+        return new int[]{width, cap};
+    }
+
+    static boolean shouldPrepareBitmap(int width, int height) {
+        return width > 0 && height > 0 && ((long) width * (long) height) <= MAX_PREPARE_PIXELS;
+    }
+
+    public static void prepareDecodedBitmap(Bitmap bitmap) {
+        if (!isEnabled() || bitmap == null || bitmap.isRecycled()) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        if (!shouldPrepareBitmap(bitmap.getWidth(), bitmap.getHeight())) return;
+        try {
+            bitmap.prepareToDraw();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static boolean isTallPreloadSkipped(int columnWidth, int srcWidth, int srcHeight, int maxPreloadHeight) {
+        if (columnWidth <= 0 || srcWidth <= 0 || srcHeight <= 0 || maxPreloadHeight <= 0) {
+            return false;
+        }
+        long rawHeight = (long) (((double) srcHeight / (double) srcWidth) * (double) columnWidth);
+        return rawHeight > maxPreloadHeight;
     }
 
     /** Computes feed card {@code [width, height]} matching {@code Ljc/d;.M()}. */
@@ -614,7 +639,7 @@ public final class SmoothScrolling {
         } else {
             h = w;
         }
-        int cap = maxHeight > 0 ? Math.max(w, maxHeight) : Math.max(w, w * 2);
+        int cap = maxHeight > 0 ? maxHeight : MAX_PRELOAD_HEIGHT_PX;
         if (h < 1) h = 1;
         if (h > cap) h = cap;
         return new int[]{w, h};
@@ -632,9 +657,11 @@ public final class SmoothScrolling {
 
             String url = resolvePreviewUrl(item);
             if (url == null || url.isEmpty()) return;
-            if (!markUrlPreloaded(url)) return;
 
             int[] dims = computePreloadSizeForSubmission(item, columnWidth, maxHeight, is16x9);
+            if (dims == null) return;
+            if (!markUrlPreloaded(url)) return;
+
             dispatchUilPreload(url, dims[0], dims[1]);
         } catch (Throwable ignored) {
         }
@@ -674,6 +701,9 @@ public final class SmoothScrolling {
                 }
             }
         } catch (Throwable ignored) {
+        }
+        if (isTallPreloadSkipped(columnWidth, srcW, srcH, maxHeight)) {
+            return null;
         }
         return computeCardDimensions(columnWidth, srcW, srcH, is16x9, maxHeight);
     }

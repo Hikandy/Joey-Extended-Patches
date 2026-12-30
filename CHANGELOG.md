@@ -5,6 +5,15 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.13](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.12...v2.2.13) (2026-12-31)
+
+### Performance & Smoothness
+* **Eliminated mid-scroll bitmap upload stalls & GPU cache thrashing (`SmoothScrolling`, `Le5/a;.a`):**
+  * **Background GPU texture pre-upload (`Bitmap.prepareToDraw()`):** Pre-uploads decoded feed bitmaps (`<= 2.4 MP`) to Vulkan GPU memory on UIL's background decode thread before they scroll on screen, keeping synchronous UI-thread cache hits upload-free.
+  * **1600 px preload height cap & tall-image skip:** Caps ahead-of-scroll preloading at `<= 1600 px` and skips eagerly preloading extra-tall multi-screen posts (e.g., long comics/screenshots) so Skia's `120 MB` GPU texture cache stays comfortably below saturation. Tall images still load at full original resolution when scrolled into view or opened in the viewer.
+
+---
+
 ## [2.2.12](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.11...v2.2.12) (2026-12-31)
 
 ### Performance & Smoothness

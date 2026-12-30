@@ -160,6 +160,13 @@ private object FeedImageLoaderDisplayFingerprint : Fingerprint(
     ),
 )
 
+private object UilDecodeBitmapFingerprint : Fingerprint(
+    definingClass = "Le5/a;",
+    name = "a",
+    returnType = "Landroid/graphics/Bitmap;",
+    parameters = listOf("Le5/c;"),
+)
+
 /**
  * Smooth-scrolling hooks for 120 Hz feeds and comments: UIL RAM caching, decode priority/pool,
  * cache fade-in skip, TextureView readback skip, deferred drag autoplay, mark-as-read batching,
@@ -439,6 +446,22 @@ internal val smoothScrollingHooksPatch = bytecodePatch {
                 return-void
                 """,
                 ExternalLabel("morphe_orig_z9_h_d", nextInsn),
+            )
+        }
+
+        // 15. Background GPU texture pre-upload via Bitmap.prepareToDraw() on UIL decode thread.
+        UilDecodeBitmapFingerprint.method.apply {
+            val scaleIdx = indexOfReference(
+                "Le5/a;->c(Landroid/graphics/Bitmap;Le5/c;IZ)Landroid/graphics/Bitmap;",
+            )
+            if (scaleIdx + 1 >= instructions.size ||
+                instructions[scaleIdx + 1].opcode != Opcode.MOVE_RESULT_OBJECT
+            ) {
+                throw PatchException("Le5/a;->a expected move-result-object after Le5/a;->c")
+            }
+            insertAt(
+                scaleIdx + 2,
+                "invoke-static {v1}, $SMOOTH->prepareDecodedBitmap(Landroid/graphics/Bitmap;)V",
             )
         }
     }
