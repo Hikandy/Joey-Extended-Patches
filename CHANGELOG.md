@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.6](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.5...v2.2.6) (2026-12-30)
+
+### Bug Fixes
+* **Fix broken Morphe Android release bundle:** Rebuilt with `:patches:buildAndroid` so Android `classes.dex` is properly packaged into `patches-2.2.6.mpp` (the initial `v2.2.5` release was built with `:patches:build`, which omitted `classes.dex` and caused Morphe Manager to report a broken release). Also includes `patches-list.json` on the GitHub Release and ships all `v2.2.5` Apollo features cleanly:
+  * **Tap-to-Top & Tap-Again-to-Return** (`Media and tweaks`, `Modern UI`)
+  * **Collapse-to-Root & Draggable Floating Comment Jump Button** (`Media and tweaks`, `Modern UI`)
+  * **Video Picture-in-Picture (PiP)** (`Media and tweaks`, `Modern UI`)
+
+---
+
 ## [2.2.5](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.4...v2.2.5) (2026-12-30)
 
 ### New Features (Apollo for Reddit Pack)
