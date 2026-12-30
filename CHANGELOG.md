@@ -5,6 +5,17 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.4](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.3...v2.2.4) (2026-12-30)
+
+### New Features & Privacy
+* **Hide logged-in username as `"anonymous"` throughout the app (`Media and tweaks`, `Modern UI`):**
+  * Visually replaces your logged-in Reddit username with `anonymous` (preserving prefixes like `u/anonymous`, `/u/anonymous`, `/user/anonymous`, and `u_anonymous`) across the sidebar header & account switcher, post author lines, comment author lines, profile toolbar & header card, profile overview/comments (`u/...`), selftext post author pill, post `⋮` menu label, inbox `from:/to:` headers, mail notifications, user-tag editor dialog title, and Morphe Backup UI/default filename.
+  * **Display-only & zero side effects:** Does **not** hook `Le9/c;.o()`. Authentication, OAuth tokens, API requests, SharedPreferences keys, subscriptions, click spans (tapping `anonymous` still opens your profile), `YOU` badges, and backup account matching continue using your real username underneath.
+  * Uses cached volatile reads backed by `OnSharedPreferenceChangeListener` on `Authentication` and `mighty_morphing` (no reflection or disk I/O during feed/comment scrolling; guest/logged-out sessions are unaffected).
+  * Toggleable under *Morphe Settings → Privacy, Links & User tags → Hide username as "anonymous"* (default **ON**, immediately updates the sidebar header without restart, backed up via Morphe Backup).
+
+---
+
 ## [2.2.3](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.2...v2.2.3) (2026-12-30)
 
 ### New Features & Visual Polish

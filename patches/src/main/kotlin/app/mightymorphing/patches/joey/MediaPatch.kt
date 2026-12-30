@@ -529,7 +529,7 @@ internal val subredditSearchHooksPatch = bytecodePatch(
 val mediaAndTweaksPatch = bytecodePatch(
     name = "Media and tweaks",
     description = "Your own download names and folder, full screen media, horizontal album viewer with vertical swipe-to-dismiss, " +
-        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, horizontal video/GIF scrubbing, batch album 'Download all', fast multi-thread video downloads, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Removes Joey branding from share-as-image screenshots. Also adds RES-style user tags and inline baby face (\uD83D\uDC76) new-account badges in comments & profiles (with battery-efficient t2_ pre-filtered batch lookups), share/copy link tracking-parameter stripping, escaped Markdown/URL and Streamable preview fixes, working r/random & r/randnsfw, turns off " +
+        "thumbnails, grid and expandable captions, Telephoto/Sync-style super zoom, horizontal video/GIF scrubbing, batch album 'Download all', fast multi-thread video downloads, smooth swipe-to-dismiss on photos, OkHttp3 HTTP/2 + multi-thread chunked image downloads, and a media metadata badge (photos, videos & GIFs) with full details. Removes Joey branding from share-as-image screenshots and hides your logged-in username as anonymous throughout the app. Also adds RES-style user tags and inline baby face (\uD83D\uDC76) new-account badges in comments & profiles (with battery-efficient t2_ pre-filtered batch lookups), share/copy link tracking-parameter stripping, escaped Markdown/URL and Streamable preview fixes, working r/random & r/randnsfw, turns off " +
         "Joey's first-run tips, opens the keyboard automatically for homepage and comment search, paginates subreddit search to 25 results per page with a 'Load 25 more' button, and adds subreddit suffix filters with " +
         "filters you can switch on or off without deleting them. Works with Classic Joey or Modern UI. Options can be switched off in Joey Settings - Morphe Settings.",
     default = true,
@@ -553,5 +553,6 @@ val mediaAndTweaksPatch = bytecodePatch(
         albumDownloaderHooksPatch,
         fastVideoDownloadHooksPatch,
         userBadgesHooksPatch,
+        anonymousUsernameHooksPatch,
     )
 }

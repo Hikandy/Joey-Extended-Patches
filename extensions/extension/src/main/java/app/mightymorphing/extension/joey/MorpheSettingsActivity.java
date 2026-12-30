@@ -309,7 +309,11 @@ public final class MorpheSettingsActivity extends Activity {
             linksAndUsers.setOrientation(LinearLayout.VERTICAL);
             applyCardContainer(linksAndUsers, activity, density);
             linksAndUsers.setLayoutParams(cardLayoutParams(activity, density));
-            linksAndUsers.addView(sectionTitle(activity, "Links & User tags"));
+            linksAndUsers.addView(sectionTitle(activity, "Privacy, Links & User tags"));
+            linksAndUsers.addView(toggleRow(activity, "Hide username as \"anonymous\"",
+                    "Replace your username with anonymous across the sidebar, posts, comments, profile and notifications",
+                    AnonymousUsername.isEnabled(activity),
+                    (btn, checked) -> AnonymousUsername.setEnabled(activity, checked)));
             linksAndUsers.addView(toggleRow(activity, "Sanitize share links",
                     "Strip tracking parameters (utm_*, si, fbclid, igsh, etc.) when sharing or copying links",
                     LinkAndRandomFixes.sanitizeShareLinks(activity),

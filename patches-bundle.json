@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-30T05:48:32",
-  "description": "## 2.2.3 — Joey Extended Patches\n\nRemoves the \"Joey for Reddit\" branding footer from Share-as-Image screenshots.\n\n### What's New in 2.2.3\n* **Remove share-as-image branding (`Media and tweaks`, `Modern UI`):** Omits the Joey icon and \"Joey for Reddit\" footer (plus its extra bottom padding) on post, comment, comment + ancestors, and long-back screen screenshots by skipping `Lab/e;.b` and `Lab/e;.a` inside `Lab/e;.f(View, boolean)`.\n* **Preserves theme background & saves RAM:** Keeps the solid theme card background fill (`eraseColor`) and avoids allocating the second stitched bitmap.\n* **Toggleable setting:** Control under *Morphe Settings → Media → Remove share-as-image branding* (default **ON**, works in Modern UI and Classic Joey, automatically included in Morphe Backup).",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.3/patches-2.2.3.mpp",
+  "created_at": "2026-12-30T07:05:25",
+  "description": "## 2.2.4 — Joey Extended Patches\n\nHides your logged-in Reddit username throughout the app by replacing it visually with `anonymous`.\n\n### What's New in 2.2.4\n* **Hide username as `anonymous` (`Media and tweaks`, `Modern UI`):** Masks your own username (preserving `u/`, `/u/`, `/user/`, and `u_` prefixes) across the sidebar header & account switcher, post/comment author lines, profile toolbar & header card, profile overview/comments, selftext author pill, post `⋮` menu, inbox `from:/to:` headers, mail notifications, user-tag editor title, and Morphe Backup UI/default filename.\n* **Display-only & zero side effects:** Never hooks `Le9/c;.o()`. Auth, OAuth, API requests, SharedPreferences keys, click spans (tapping `anonymous` still opens your profile), `YOU` badges, and backup account matching stay untouched.\n* **Instant toggle:** Control under *Morphe Settings → Privacy, Links & User tags → Hide username as \"anonymous\"* (default **ON**, updates sidebar immediately, backed up via Morphe Backup).",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.4/patches-2.2.4.mpp",
   "signature_download_url": "",
-  "version": "2.2.3"
+  "version": "2.2.4"
 }

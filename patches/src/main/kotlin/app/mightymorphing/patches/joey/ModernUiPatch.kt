@@ -94,7 +94,7 @@ val modernUiPatch = bytecodePatch(
 ) {
     compatibleWith(JOEY)
 
-    dependsOn(problemReportPatch, modernMotionResources, mediaHooksPatch, apiUsageHooksPatch, subredditJoinStatsHooksPatch, trendingFeedHooksPatch, predictiveBackHooksPatch, commentScrollRestoreHooksPatch, userBadgesHooksPatch)
+    dependsOn(problemReportPatch, modernMotionResources, mediaHooksPatch, apiUsageHooksPatch, subredditJoinStatsHooksPatch, trendingFeedHooksPatch, predictiveBackHooksPatch, commentScrollRestoreHooksPatch, userBadgesHooksPatch, anonymousUsernameHooksPatch)
     extendWith("extensions/extension.mpe")
 
     execute {

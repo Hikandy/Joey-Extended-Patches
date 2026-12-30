@@ -1425,6 +1425,12 @@ public final class UserBadges {
             if (!sNewAccountBadgeEnabled) return;
             CharSequence text = tv.getText();
             String key = extractLeadingUsername(text);
+            if (AnonymousUsername.REPLACEMENT.equals(key) && AnonymousUsername.isEnabled(tv.getContext())) {
+                synchronized (VIEW_LOCK) {
+                    TRACKED_COMMENT_VIEWS.remove(tv);
+                }
+                return;
+            }
             if (key == null) {
                 synchronized (VIEW_LOCK) {
                     TRACKED_COMMENT_VIEWS.remove(tv);
@@ -1861,7 +1867,7 @@ public final class UserBadges {
             UserTag existing = getTag(username);
 
             float density = activity.getResources().getDisplayMetrics().density;
-            String info = "u/" + display;
+            String info = "u/" + AnonymousUsername.maskOwnUsername(activity, display);
             synchronized (LOCK) {
                 AgeEntry age = AGE_CACHE.get(key);
                 if (age != null && age.createdUtcMs > 0L) {

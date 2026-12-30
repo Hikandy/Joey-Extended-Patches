@@ -230,8 +230,9 @@ public final class MorpheBackup {
         else if (backup && signedIn == null) info.setText("Sign in to include this account.");
         else if (!backup && account != null && !accountAllowed) {
             info.setText(signedIn == null
-                    ? "Sign in as u/" + account + " to restore that account."
-                    : "Signed in as u/" + signedIn + ". Sign in as u/" + account + " to restore that account.");
+                    ? "Sign in as u/" + AnonymousUsername.maskOwnUsername(activity, account) + " to restore that account."
+                    : "Signed in as u/" + AnonymousUsername.maskOwnUsername(activity, signedIn)
+                    + ". Sign in as u/" + AnonymousUsername.maskOwnUsername(activity, account) + " to restore that account.");
         } else info.setVisibility(View.GONE);
         page.addView(info);
 
@@ -257,7 +258,8 @@ public final class MorpheBackup {
                 accountHeader = true;
                 flushGrid(rows, batch);
                 TextView who = new TextView(activity);
-                who.setText(accountName == null || accountName.isEmpty() ? "Not signed in" : "u/" + accountName);
+                who.setText(accountName == null || accountName.isEmpty() ? "Not signed in"
+                        : "u/" + AnonymousUsername.maskOwnUsername(activity, accountName));
                 who.setTextColor(fileReady ? gold : sub);
                 who.setTextSize(16);
                 who.setTypeface(Typeface.SANS_SERIF, Typeface.ITALIC);
@@ -502,7 +504,8 @@ public final class MorpheBackup {
     /** Suggested save name: username, then the date, then "settings backup". */
     private static String backupFileName(String username) {
         String date = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-        String who = username == null ? "" : username.replaceAll("[\\\\/:*?\"<>|]", "").trim();
+        String display = AnonymousUsername.maskOwnUsername(username);
+        String who = display == null ? "" : display.replaceAll("[\\\\/:*?\"<>|]", "").trim();
         if (who.isEmpty()) return date + " settings backup.json";
         return who + " " + date + " settings backup.json";
     }
