@@ -140,5 +140,41 @@ internal val userBadgesHooksPatch = bytecodePatch {
             accountSetter.instructions.lastIndex,
             "invoke-static {p0, p1}, $USER_BADGES->recordProfileAccount(Ljava/lang/Object;Ljava/lang/Object;)V",
         )
+
+        // 7. Ln9/b;.L(Submission, CommentNode[]): battery-efficient batched OAuth lookup
+        //    pre-filtered by monotonic >60d t2_ base36 cutoff. Non-blocking (dispatches to NET).
+        //    registers=4, ins=2 (p0=Submission, p1=CommentNode[]), outs=2.
+        val commentsLoaded = Fingerprint(
+            definingClass = "Ln9/b;",
+            name = "L",
+            returnType = "V",
+            parameters = listOf("Lnet/dean/jraw/models/Submission;", "[Lnet/dean/jraw/models/CommentNode;"),
+        ).method
+        commentsLoaded.insertAt(
+            0,
+            "invoke-static {p0, p1}, $USER_BADGES->onCommentsLoaded(Ljava/lang/Object;[Ljava/lang/Object;)V",
+        )
+
+        // 8. Ln9/k$e0;.b(Void): track comment author TextView (Ln9/h;.f) right after setText so
+        //    inline 👶 updates live once a batched lookup finishes (or immediately on cache race).
+        //    registers=10, ins=2, outs=7.
+        val commentBindDone = Fingerprint(
+            definingClass = "Ln9/k\$e0;",
+            name = "b",
+            returnType = "V",
+            parameters = listOf("Ljava/lang/Void;"),
+        ).method
+        val authorTvFieldIdx = commentBindDone.indexOfReference("Ln9/h;->f:Landroid/widget/TextView;")
+        val authorSetTextIdx = commentBindDone.nextReference(
+            authorTvFieldIdx,
+            "Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V",
+        )
+        val authorSetTextInsn = commentBindDone.instructions[authorSetTextIdx] as FiveRegisterInstruction
+        val authorTvReg = authorSetTextInsn.registerC
+        if (authorTvReg > 15) throw PatchException("Ln9/k\$e0;.b author TextView register v$authorTvReg out of range")
+        commentBindDone.insertAt(
+            authorSetTextIdx + 1,
+            "invoke-static {v$authorTvReg}, $USER_BADGES->trackCommentAuthorView(Landroid/widget/TextView;)V",
+        )
     }
 }

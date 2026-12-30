@@ -5,6 +5,17 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.2](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.1...v2.2.2) (2026-12-30)
+
+### New Features & Visual Polish
+* **Battery-efficient inline `👶` new-account badge in comments & profiles (`Media and tweaks`, `Modern UI`):**
+  * Replaces the colored `NEW · Xd` text pill with a clean inline baby face emoji (`👶`) next to Reddit accounts under 30 days old (profile subtitle shows `👶 <age detail>` without a pill box; RES custom user tags remain colored pills).
+  * Automatically detects new accounts in comment threads using Joey's dormant built-in bulk OAuth endpoint (`GET /api/user_data_by_account_ids`, up to 100 unseen authors per request) with a **monotonic top-2 `> 60d` `t2_` base36 ID cutoff** persisted in `SharedPreferences("mighty_morphing")` under `"morphe_user_age_cutoff"`. Older established accounts below the cutoff are skipped locally in nanoseconds with zero network calls.
+  * Caches up to 2,048 entries in memory (512 persisted on disk) using a **30-day TTL** for established `≥ 30d` accounts and a **7-day TTL** for `< 30d` accounts, guards against screen-off requests, updates visible comment headers live when lookups finish, and adds `userBadgesHooksPatch` as a dependency of `Modern UI` so the badge works even if `Media and tweaks` is unchecked.
+  * Built cleanly on top of `v2.2.1` (`f55c99e`) — does **not** re-introduce any `v2.2.0` animations or extra battery patches.
+
+---
+
 ## [2.2.1](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.0...v2.2.1) (2026-12-29)
 
 ### Reverted

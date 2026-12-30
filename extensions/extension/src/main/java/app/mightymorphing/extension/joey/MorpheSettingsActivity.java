@@ -311,7 +311,7 @@ public final class MorpheSettingsActivity extends Activity {
                     LinkAndRandomFixes.sanitizeShareLinks(activity),
                     (btn, checked) -> LinkAndRandomFixes.saveSanitizeShareLinks(activity, checked)));
             linksAndUsers.addView(toggleRow(activity, "New-account warning badge",
-                    "Show a NEW badge next to Reddit accounts under 30 days old",
+                    "Show an inline \uD83D\uDC76 baby face emoji next to Reddit accounts under 30 days old in comments and profiles",
                     UserBadges.isNewAccountBadgeEnabled(activity),
                     (btn, checked) -> UserBadges.setNewAccountBadgeEnabled(activity, checked)));
             int tagCount = UserBadges.getTagCount(activity);

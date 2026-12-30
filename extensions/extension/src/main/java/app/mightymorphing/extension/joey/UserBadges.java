@@ -8,8 +8,10 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.SpannableStringBuilder;
@@ -17,6 +19,7 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ReplacementSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -44,10 +47,14 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
@@ -61,7 +68,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Storage: {@code SharedPreferences("mighty_morphing", Context.MODE_PRIVATE)} under:
  * <ul>
  *   <li>{@code "morphe_user_tags"} — JSON map of lowercase username -&gt; {@code {u, l, c, n}}</li>
- *   <li>{@code "morphe_user_ages"} — bounded 256-entry LRU JSON cache of lowercase username -&gt; {@code {c, t}}</li>
+ *   <li>{@code "morphe_user_ages"} — bounded LRU JSON cache of lowercase username -&gt; {@code [createdMs, cachedMs]}</li>
+ *   <li>{@code "morphe_user_age_cutoff"} — monotonic top-2 confirmed &gt;60d {@code t2_} base36 ID cutoff</li>
  *   <li>{@code "new_account_badge"} — boolean toggle (default {@code true})</li>
  * </ul>
  */
@@ -69,14 +77,26 @@ public final class UserBadges {
     static final String PREFS_NAME = "mighty_morphing";
     static final String KEY_USER_TAGS = "morphe_user_tags";
     static final String KEY_USER_AGES = "morphe_user_ages";
+    static final String KEY_OLD_ID_CUTOFF = "morphe_user_age_cutoff";
     static final String KEY_NEW_ACCOUNT_BADGE = "new_account_badge";
 
-    static final int MAX_AGE_CACHE_ENTRIES = 256;
-    static final long AGE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
-    static final long NEW_ACCOUNT_WINDOW_MS = 30L * 24L * 60L * 60L * 1000L;
     static final long DAY_MS = 24L * 60L * 60L * 1000L;
-    static final int NEW_ACCOUNT_BG = 0xFFD84315;
-    static final int NEW_ACCOUNT_FG = 0xFFFFFFFF;
+    static final int NEW_ACCOUNT_DAYS = 30;
+    static final long NEW_ACCOUNT_WINDOW_MS = NEW_ACCOUNT_DAYS * DAY_MS;
+    static final int CUTOFF_AGE_MARGIN_DAYS = 60;
+    static final long CUTOFF_AGE_MARGIN_MS = CUTOFF_AGE_MARGIN_DAYS * DAY_MS;
+    static final long MIN_VALID_CREATED_UTC_MS = 1_100_000_000_000L;
+
+    static final int MAX_AGE_CACHE_MEM = 2048;
+    static final int MAX_AGE_CACHE_DISK = 512;
+    static final int MAX_AGE_CACHE_ENTRIES = MAX_AGE_CACHE_MEM;
+    static final long AGE_CACHE_TTL_MS = 7L * DAY_MS;
+    static final long OLD_ACCOUNT_CACHE_TTL_MS = 30L * DAY_MS;
+    static final int MAX_BATCH_IDS = 100;
+    static final int MAX_COMMENTS_WALKED = 500;
+    static final int MAX_FAILED_IDS = 512;
+
+    static final String NEW_ACCOUNT_EMOJI = "\uD83D\uDC76"; // 👶
 
     private static final int MENU_ID_TAG_USER = 0x70517A01;
     private static final int MAX_ABOUT_JSON_BYTES = 64 * 1024;
@@ -97,8 +117,20 @@ public final class UserBadges {
     };
 
     private static final Object LOCK = new Object();
+    private static final Object VIEW_LOCK = new Object();
     private static final LinkedHashMap<String, UserTag> TAGS = new LinkedHashMap<>();
-    private static final AgeCache AGE_CACHE = new AgeCache(MAX_AGE_CACHE_ENTRIES);
+    private static final AgeCache AGE_CACHE = new AgeCache(MAX_AGE_CACHE_MEM);
+    private static final OldIdCutoff OLD_ID_CUTOFF = new OldIdCutoff();
+    private static final Set<String> IN_FLIGHT_IDS = new HashSet<>();
+    private static final LinkedHashMap<String, Boolean> FAILED_IDS = new LinkedHashMap<String, Boolean>(32, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > MAX_FAILED_IDS;
+        }
+    };
+    private static final WeakHashMap<TextView, String> TRACKED_COMMENT_VIEWS = new WeakHashMap<>();
 
     private static volatile boolean sLoaded = false;
     private static volatile boolean sNewAccountBadgeEnabled = true;
@@ -130,6 +162,20 @@ public final class UserBadges {
     private static volatile Method sSetSubtitleMethod = null;
     private static volatile boolean sReflectionActionBarDone = false;
 
+    // Cached reflection handles for batched OAuth /api/user_data_by_account_ids comment lookups.
+    private static volatile boolean sBatchReflDone = false;
+    private static volatile Method sCommentNodeWalkMethod = null;
+    private static volatile Method sCommentNodeGetMethod = null;
+    private static volatile Method sFullnameMethod = null;
+    private static volatile Method sMgrSingletonMethod = null;
+    private static volatile Method sMgrClientMethod = null;
+    private static volatile Method sClientBatchMethod = null;
+    private static volatile Method sRespOkMethod = null;
+    private static volatile Method sRespBodyMethod = null;
+    private static volatile Method sJsonFieldsMethod = null;
+    private static volatile Method sJsonGetMethod = null;
+    private static volatile Method sJsonAsDoubleMethod = null;
+
     private UserBadges() {
     }
 
@@ -160,6 +206,77 @@ public final class UserBadges {
 
         boolean isFresh(long nowMs, long ttlMs) {
             return cachedAtMs > 0L && nowMs >= cachedAtMs && (nowMs - cachedAtMs) < ttlMs;
+        }
+
+        /** Uses a 30-day TTL for established (&gt;=30d) accounts and 7 days for newer ones. */
+        boolean isFreshForAge(long nowMs) {
+            long ttl = (createdUtcMs > 0L && nowMs - createdUtcMs >= NEW_ACCOUNT_WINDOW_MS)
+                    ? OLD_ACCOUNT_CACHE_TTL_MS
+                    : AGE_CACHE_TTL_MS;
+            return isFresh(nowMs, ttl);
+        }
+    }
+
+    /**
+     * Tracks the top-2 distinct confirmed &gt;60-day-old numeric {@code t2_} account IDs.
+     * {@link #cutoff()} returns {@code top2} so a single anomalous ID cannot poison the filter.
+     */
+    static final class OldIdCutoff {
+        long top1;
+        long top2;
+
+        long cutoff() {
+            return top2;
+        }
+
+        boolean recordOldId(long idNum, long createdUtcMs, long nowMs) {
+            if (idNum <= 0L || createdUtcMs <= MIN_VALID_CREATED_UTC_MS || nowMs <= 0L) return false;
+            if (nowMs - createdUtcMs < CUTOFF_AGE_MARGIN_MS) return false;
+            if (idNum == top1 || idNum == top2) return false;
+            if (idNum > top1) {
+                top2 = top1;
+                top1 = idNum;
+                return true;
+            }
+            if (idNum > top2) {
+                top2 = idNum;
+                return true;
+            }
+            return false;
+        }
+
+        boolean shouldSkip(long idNum) {
+            return idNum > 0L && top2 > 0L && idNum <= top2;
+        }
+
+        String serialize() {
+            return top1 + "," + top2;
+        }
+
+        void loadFrom(String raw) {
+            long[] pair = deserialize(raw);
+            top1 = pair[0];
+            top2 = pair[1];
+        }
+
+        static long[] deserialize(String raw) {
+            if (raw == null || raw.isEmpty()) return new long[]{0L, 0L};
+            int comma = raw.indexOf(',');
+            if (comma <= 0 || comma >= raw.length() - 1) return new long[]{0L, 0L};
+            try {
+                long a = Long.parseLong(raw.substring(0, comma).trim());
+                long b = Long.parseLong(raw.substring(comma + 1).trim());
+                if (a < 0L || b < 0L) return new long[]{0L, 0L};
+                if (b > a) {
+                    long tmp = a;
+                    a = b;
+                    b = tmp;
+                }
+                if (a == b) b = 0L;
+                return new long[]{a, b};
+            } catch (NumberFormatException ignored) {
+                return new long[]{0L, 0L};
+            }
         }
     }
 
@@ -325,11 +442,12 @@ public final class UserBadges {
             String rawAges = p.getString(KEY_USER_AGES, null);
             long now = System.currentTimeMillis();
             if (rawAges != null && !rawAges.isEmpty()) {
-                Map<String, AgeEntry> parsed = deserializeAgeCache(rawAges, now, AGE_CACHE_TTL_MS);
+                Map<String, AgeEntry> parsed = deserializeAgeCacheByAge(rawAges, now);
                 for (Map.Entry<String, AgeEntry> e : parsed.entrySet()) {
                     AGE_CACHE.put(e.getKey(), e.getValue());
                 }
             }
+            OLD_ID_CUTOFF.loadFrom(p.getString(KEY_OLD_ID_CUTOFF, null));
             recomputeHasNewUsersLocked(now);
             sLoaded = true;
         }
@@ -363,7 +481,20 @@ public final class UserBadges {
         recomputeHasNewUsersLocked(System.currentTimeMillis());
         SharedPreferences p = prefs(context);
         if (p != null) {
-            p.edit().putString(KEY_USER_AGES, serializeAgeCache(AGE_CACHE)).apply();
+            p.edit().putString(KEY_USER_AGES, serializeAgeCacheBounded(AGE_CACHE, MAX_AGE_CACHE_DISK)).apply();
+        }
+    }
+
+    private static void saveAgesAndCutoffLocked(Context context, boolean cutoffChanged) {
+        recomputeHasNewUsersLocked(System.currentTimeMillis());
+        SharedPreferences p = prefs(context);
+        if (p != null) {
+            SharedPreferences.Editor ed = p.edit()
+                    .putString(KEY_USER_AGES, serializeAgeCacheBounded(AGE_CACHE, MAX_AGE_CACHE_DISK));
+            if (cutoffChanged) {
+                ed.putString(KEY_OLD_ID_CUTOFF, OLD_ID_CUTOFF.serialize());
+            }
+            ed.apply();
         }
     }
 
@@ -479,22 +610,145 @@ public final class UserBadges {
     // ------------------------------------------------------------------
 
     /**
-     * Returns a compact Apollo-style badge label for accounts younger than 30 days:
-     * {@code "NEW · <1d"}, {@code "NEW · 4d"}, ..., {@code "NEW · 29d"}, or {@code null}
-     * if 30+ days old or invalid.
+     * Returns an inline baby face emoji ({@code "👶"}) for accounts younger than
+     * {@link #NEW_ACCOUNT_DAYS} days, or {@code null} if 30+ days old or invalid.
      */
     public static String formatNewAccountBadge(long createdUtcMs, long nowMs) {
         if (createdUtcMs <= 0L || nowMs <= 0L) return null;
         long ageMs = nowMs - createdUtcMs;
         if (ageMs < 0L) {
             // Slight future clock skew (<1h) counts as <1d; larger skew is treated as invalid.
-            if (ageMs > -3600_000L) return "NEW \u00B7 <1d";
+            if (ageMs > -3600_000L) return NEW_ACCOUNT_EMOJI;
             return null;
         }
         if (ageMs >= NEW_ACCOUNT_WINDOW_MS) return null;
-        long days = ageMs / DAY_MS;
-        if (days <= 0L) return "NEW \u00B7 <1d";
-        return "NEW \u00B7 " + days + "d";
+        return NEW_ACCOUNT_EMOJI;
+    }
+
+    /**
+     * Returns an exact human-readable age string for accounts younger than
+     * {@link #NEW_ACCOUNT_DAYS} days (e.g., {@code "< 1 day old"}, {@code "1 day old"},
+     * {@code "4 days old"}), or {@code null} if 30+ days old or invalid.
+     */
+    public static String formatAccountAgeDetail(long createdUtcSec, long nowSec) {
+        if (createdUtcSec <= 0L || nowSec <= 0L) return null;
+        long ageSec = nowSec - createdUtcSec;
+        if (ageSec < 0L) {
+            if (ageSec > -3600L) return "< 1 day old";
+            return null;
+        }
+        long daySec = 24L * 60L * 60L;
+        if (ageSec >= NEW_ACCOUNT_DAYS * daySec) return null;
+        long days = ageSec / daySec;
+        if (days <= 0L) return "< 1 day old";
+        if (days == 1L) return "1 day old";
+        return days + " days old";
+    }
+
+    /**
+     * Parses a Reddit {@code t2_<base36>} account fullname into a positive signed long
+     * (API-23 safe, manual overflow check). Returns {@code -1L} on invalid input.
+     */
+    static long parseAccountIdBase36(String authorFullname) {
+        if (authorFullname == null) return -1L;
+        String s = authorFullname.trim();
+        if (s.length() < 4 || s.length() > 15) return -1L;
+        if (s.charAt(0) != 't' && s.charAt(0) != 'T') return -1L;
+        if (s.charAt(1) != '2' || s.charAt(2) != '_') return -1L;
+        int len = s.length() - 3;
+        if (len < 1 || len > 12) return -1L;
+        long value = 0L;
+        long maxBeforeMul = Long.MAX_VALUE / 36L;
+        for (int i = 3; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int digit;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'z') digit = 10 + (c - 'a');
+            else if (c >= 'A' && c <= 'Z') digit = 10 + (c - 'A');
+            else return -1L;
+            if (value > maxBeforeMul) return -1L;
+            long next = value * 36L + digit;
+            if (next < 0L) return -1L;
+            value = next;
+        }
+        return value > 0L ? value : -1L;
+    }
+
+    /**
+     * Selects up to {@code maxBatch} deduplicated {@code t2_id -> normalizedUsername} candidates
+     * skipping deleted/removed users, invalid IDs, fresh cache entries, in-flight/failed IDs,
+     * and IDs at or below the monotonic &gt;60-day cutoff.
+     */
+    static LinkedHashMap<String, String> selectCandidateIds(
+            List<String[]> userAndFullnamePairs,
+            Map<String, AgeEntry> ageCache,
+            Set<String> skipIds,
+            OldIdCutoff cutoff,
+            long nowMs,
+            int maxBatch) {
+        LinkedHashMap<String, String> out = new LinkedHashMap<>();
+        if (userAndFullnamePairs == null || userAndFullnamePairs.isEmpty() || maxBatch <= 0) {
+            return out;
+        }
+        for (int i = 0; i < userAndFullnamePairs.size() && out.size() < maxBatch; i++) {
+            String[] pair = userAndFullnamePairs.get(i);
+            if (pair == null || pair.length < 2) continue;
+            String userKey = normalizeUsername(pair[0]);
+            if (userKey == null) continue;
+            String fullname = pair[1];
+            if (fullname == null) continue;
+            String trimmedId = fullname.trim();
+            long idNum = parseAccountIdBase36(trimmedId);
+            if (idNum <= 0L) continue;
+            String canonicalId = trimmedId.toLowerCase(Locale.ROOT);
+            if (out.containsKey(canonicalId)) continue;
+            if (skipIds != null && skipIds.contains(canonicalId)) continue;
+            if (cutoff != null && cutoff.shouldSkip(idNum)) continue;
+            if (ageCache != null) {
+                AgeEntry entry = ageCache.get(userKey);
+                if (entry != null && entry.isFreshForAge(nowMs)) continue;
+            }
+            out.put(canonicalId, userKey);
+        }
+        return out;
+    }
+
+    /** Extracts the normalized leading username from a comment author header CharSequence. */
+    static String extractLeadingUsername(CharSequence text) {
+        if (text == null || text.length() == 0) return null;
+        int end = text.length();
+        if (text instanceof Spanned) {
+            Spanned sp = (Spanned) text;
+            StyleSpan[] styles = sp.getSpans(0, sp.length(), StyleSpan.class);
+            if (styles != null) {
+                int best = -1;
+                for (StyleSpan st : styles) {
+                    if (sp.getSpanStart(st) == 0) {
+                        int se = sp.getSpanEnd(st);
+                        if (se > best) best = se;
+                    }
+                }
+                if (best > 0) end = best;
+            }
+        }
+        if (end == text.length()) {
+            int i = 0;
+            while (i < end && Character.isWhitespace(text.charAt(i))) i++;
+            int start = i;
+            while (i < end && !Character.isWhitespace(text.charAt(i))) i++;
+            if (i <= start) return null;
+            return normalizeUsername(text.subSequence(start, i).toString());
+        }
+        return normalizeUsername(text.subSequence(0, end).toString());
+    }
+
+    /** Computes the insertion index for the inline baby emoji (after username and optional tag pill). */
+    static int computeEmojiInsertIndex(CharSequence text, int usernameEnd, int pillEnd) {
+        if (text == null) return 0;
+        int len = text.length();
+        int uEnd = Math.max(0, Math.min(usernameEnd, len));
+        if (pillEnd > uEnd && pillEnd <= len) return pillEnd;
+        return uEnd;
     }
 
     static SpanBounds computeBadgeBounds(int usernameLen, int separatorLen, int badgeTextLen) {
@@ -649,7 +903,41 @@ public final class UserBadges {
         return sb.toString();
     }
 
+    static String serializeAgeCacheBounded(Map<String, AgeEntry> cache, int maxEntries) {
+        if (cache == null || cache.isEmpty() || maxEntries <= 0) return "{}";
+        int total = cache.size();
+        int skip = total > maxEntries ? (total - maxEntries) : 0;
+        StringBuilder sb = new StringBuilder();
+        sb.append('{');
+        boolean first = true;
+        int idx = 0;
+        for (Map.Entry<String, AgeEntry> e : cache.entrySet()) {
+            if (idx++ < skip) continue;
+            AgeEntry entry = e.getValue();
+            if (entry == null || entry.createdUtcMs <= 0L) continue;
+            if (!first) sb.append(',');
+            first = false;
+            appendJsonString(sb, e.getKey());
+            sb.append(":[");
+            sb.append(entry.createdUtcMs);
+            sb.append(',');
+            sb.append(entry.cachedAtMs);
+            sb.append(']');
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
     static LinkedHashMap<String, AgeEntry> deserializeAgeCache(String json, long nowMs, long ttlMs) {
+        return deserializeAgeCacheInternal(json, nowMs, ttlMs, false);
+    }
+
+    static LinkedHashMap<String, AgeEntry> deserializeAgeCacheByAge(String json, long nowMs) {
+        return deserializeAgeCacheInternal(json, nowMs, 0L, true);
+    }
+
+    private static LinkedHashMap<String, AgeEntry> deserializeAgeCacheInternal(
+            String json, long nowMs, long ttlMs, boolean byAge) {
         LinkedHashMap<String, AgeEntry> out = new LinkedHashMap<>();
         if (json == null || json.isEmpty()) return out;
         try {
@@ -676,7 +964,8 @@ public final class UserBadges {
                     p.consume(']');
                     if (created != null && cached != null && created > 0L) {
                         AgeEntry entry = new AgeEntry(created, cached);
-                        if (entry.isFresh(nowMs, ttlMs)) {
+                        boolean fresh = byAge ? entry.isFreshForAge(nowMs) : entry.isFresh(nowMs, ttlMs);
+                        if (fresh) {
                             out.put(key, entry);
                         }
                     }
@@ -877,7 +1166,7 @@ public final class UserBadges {
             }
             if (checkAge) {
                 AgeEntry entry = AGE_CACHE.get(key);
-                if (entry != null && entry.isFresh(now, AGE_CACHE_TTL_MS)) {
+                if (entry != null && entry.isFreshForAge(now)) {
                     ageBadge = formatNewAccountBadge(entry.createdUtcMs, now);
                 }
             }
@@ -887,7 +1176,8 @@ public final class UserBadges {
             appendPill(ssb, tag.label, tag.colorArgb, contrastTextColor(tag.colorArgb));
         }
         if (ageBadge != null) {
-            appendPill(ssb, ageBadge, NEW_ACCOUNT_BG, NEW_ACCOUNT_FG);
+            ssb.append(' ');
+            ssb.append(ageBadge);
         }
     }
 
@@ -927,6 +1217,332 @@ public final class UserBadges {
     }
 
     // ------------------------------------------------------------------
+    // Battery-efficient batched OAuth lookup for comments (Ln9/b;.L & Ln9/k$e0;.b)
+    // ------------------------------------------------------------------
+
+    /** Hooked at entry of {@code n9.b.L(Submission, CommentNode[])} (background thread). */
+    public static void onCommentsLoaded(Object submission, Object[] commentNodes) {
+        try {
+            ensureLoaded(null);
+            if (!sNewAccountBadgeEnabled) return;
+            if (isScreenOff()) return;
+            if (submission == null && (commentNodes == null || commentNodes.length == 0)) return;
+            if (!ensureBatchReflection()) return;
+
+            List<String[]> pairs = new java.util.ArrayList<>(64);
+            if (submission != null) {
+                collectAuthorPair(submission, pairs);
+            }
+            if (commentNodes != null) {
+                for (int i = 0; i < commentNodes.length && pairs.size() < MAX_COMMENTS_WALKED; i++) {
+                    Object root = commentNodes[i];
+                    if (root == null) continue;
+                    Object iterable = sCommentNodeWalkMethod.invoke(root);
+                    if (!(iterable instanceof Iterable<?>)) continue;
+                    for (Object node : (Iterable<?>) iterable) {
+                        if (pairs.size() >= MAX_COMMENTS_WALKED) break;
+                        if (node == null) continue;
+                        Object comment = sCommentNodeGetMethod.invoke(node);
+                        if (comment != null) {
+                            collectAuthorPair(comment, pairs);
+                        }
+                    }
+                }
+            }
+            if (pairs.isEmpty()) return;
+
+            final LinkedHashMap<String, String> batch;
+            final long now = System.currentTimeMillis();
+            synchronized (LOCK) {
+                Set<String> skip = new HashSet<>(IN_FLIGHT_IDS);
+                skip.addAll(FAILED_IDS.keySet());
+                batch = selectCandidateIds(pairs, AGE_CACHE, skip, OLD_ID_CUTOFF, now, MAX_BATCH_IDS);
+                if (batch.isEmpty()) return;
+                IN_FLIGHT_IDS.addAll(batch.keySet());
+            }
+
+            final Context appCtx = sAppContext;
+            NET.execute(() -> fetchBatchByAccountIds(appCtx, batch));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isScreenOff() {
+        try {
+            Context ctx = sAppContext;
+            if (ctx == null) return false;
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return false;
+            if (Build.VERSION.SDK_INT >= 20) {
+                return !pm.isInteractive();
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean ensureBatchReflection() {
+        if (sBatchReflDone) {
+            return sCommentNodeWalkMethod != null
+                    && sCommentNodeGetMethod != null
+                    && sFullnameMethod != null
+                    && sMgrSingletonMethod != null
+                    && sMgrClientMethod != null
+                    && sClientBatchMethod != null
+                    && sRespOkMethod != null
+                    && sRespBodyMethod != null
+                    && sJsonFieldsMethod != null
+                    && sJsonGetMethod != null
+                    && sJsonAsDoubleMethod != null;
+        }
+        synchronized (LOCK) {
+            if (sBatchReflDone) {
+                return sCommentNodeWalkMethod != null
+                        && sMgrSingletonMethod != null
+                        && sClientBatchMethod != null;
+            }
+            sBatchReflDone = true;
+            try {
+                Class<?> commentNodeCls = Class.forName("net.dean.jraw.models.CommentNode");
+                sCommentNodeWalkMethod = commentNodeCls.getMethod("G");
+                sCommentNodeGetMethod = commentNodeCls.getMethod("p");
+
+                Class<?> jsonWrapperCls = Class.forName("u7.d");
+                sFullnameMethod = jsonWrapperCls.getMethod("m", String.class);
+
+                Class<?> mgrCls = Class.forName("e9.c");
+                sMgrSingletonMethod = mgrCls.getMethod("q");
+                sMgrClientMethod = mgrCls.getMethod("v");
+
+                Class<?> clientCls = Class.forName("r7.e");
+                sClientBatchMethod = clientCls.getMethod("z", String[].class);
+
+                Class<?> respCls = Class.forName("net.dean.jraw.http.m");
+                sRespOkMethod = respCls.getMethod("m");
+                sRespBodyMethod = respCls.getMethod("e");
+
+                Class<?> jsonNodeCls = Class.forName("com.fasterxml.jackson.databind.JsonNode");
+                sJsonFieldsMethod = jsonNodeCls.getMethod("fields");
+                sJsonGetMethod = jsonNodeCls.getMethod("get", String.class);
+                sJsonAsDoubleMethod = jsonNodeCls.getMethod("asDouble", double.class);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    private static void collectAuthorPair(Object contribution, List<String[]> out) {
+        try {
+            String username = readContributionAuthor(contribution);
+            if (normalizeUsername(username) == null) return;
+            Object fn = sFullnameMethod.invoke(contribution, "author_fullname");
+            if (!(fn instanceof String)) return;
+            String fullname = (String) fn;
+            if (fullname.isEmpty()) return;
+            out.add(new String[]{username, fullname});
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void fetchBatchByAccountIds(Context appCtx, LinkedHashMap<String, String> batch) {
+        try {
+            Object mgr = sMgrSingletonMethod.invoke(null);
+            if (mgr == null) return;
+            Object client = sMgrClientMethod.invoke(mgr);
+            if (client == null) return;
+            String[] ids = batch.keySet().toArray(new String[0]);
+            Object resp = sClientBatchMethod.invoke(client, (Object) ids);
+            if (resp == null) return;
+            Object ok = sRespOkMethod.invoke(resp);
+            if (!(ok instanceof Boolean) || !((Boolean) ok).booleanValue()) return;
+            Object root = sRespBodyMethod.invoke(resp);
+            if (root == null) return;
+            Object fieldsObj = sJsonFieldsMethod.invoke(root);
+            if (!(fieldsObj instanceof Iterator<?>)) return;
+
+            long now = System.currentTimeMillis();
+            Set<String> returnedIds = new HashSet<>();
+            Set<String> newlyFoundNewUsers = new HashSet<>();
+            boolean cutoffChanged = false;
+            boolean cacheChanged = false;
+
+            Iterator<?> it = (Iterator<?>) fieldsObj;
+            synchronized (LOCK) {
+                while (it.hasNext()) {
+                    Object rawEntry = it.next();
+                    if (!(rawEntry instanceof Map.Entry<?, ?>)) continue;
+                    Map.Entry<?, ?> entry = (Map.Entry<?, ?>) rawEntry;
+                    if (!(entry.getKey() instanceof String)) continue;
+                    String t2Id = ((String) entry.getKey()).trim().toLowerCase(Locale.ROOT);
+                    returnedIds.add(t2Id);
+                    String userKey = batch.get(t2Id);
+                    if (userKey == null) continue;
+                    Object node = entry.getValue();
+                    if (node == null) continue;
+                    Object createdNode = sJsonGetMethod.invoke(node, "created_utc");
+                    if (createdNode == null) continue;
+                    Object secObj = sJsonAsDoubleMethod.invoke(createdNode, -1.0);
+                    if (!(secObj instanceof Double)) continue;
+                    double sec = ((Double) secObj).doubleValue();
+                    if (!(sec > 0.0) || Double.isNaN(sec) || Double.isInfinite(sec)) continue;
+                    long createdMs = Math.round(sec * 1000.0);
+                    AGE_CACHE.put(userKey, new AgeEntry(createdMs, now));
+                    cacheChanged = true;
+                    if (OLD_ID_CUTOFF.recordOldId(parseAccountIdBase36(t2Id), createdMs, now)) {
+                        cutoffChanged = true;
+                    }
+                    if (formatNewAccountBadge(createdMs, now) != null) {
+                        newlyFoundNewUsers.add(userKey);
+                    }
+                }
+                for (String reqId : batch.keySet()) {
+                    if (!returnedIds.contains(reqId)) {
+                        FAILED_IDS.put(reqId, Boolean.TRUE);
+                    }
+                }
+                if (cacheChanged || cutoffChanged) {
+                    saveAgesAndCutoffLocked(appCtx, cutoffChanged);
+                }
+            }
+
+            if (!newlyFoundNewUsers.isEmpty()) {
+                mainHandler().post(() -> refreshTrackedCommentViews(newlyFoundNewUsers));
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            synchronized (LOCK) {
+                IN_FLIGHT_IDS.removeAll(batch.keySet());
+            }
+        }
+    }
+
+    /** Hooked right after {@code n9.h.f.setText(...)} in {@code n9.k$e0.b(Void)} (main thread). */
+    public static void trackCommentAuthorView(TextView tv) {
+        try {
+            if (tv == null) return;
+            if (!sNewAccountBadgeEnabled) return;
+            CharSequence text = tv.getText();
+            String key = extractLeadingUsername(text);
+            if (key == null) {
+                synchronized (VIEW_LOCK) {
+                    TRACKED_COMMENT_VIEWS.remove(tv);
+                }
+                return;
+            }
+            if (!sLoaded) ensureLoaded(tv.getContext());
+            long now = System.currentTimeMillis();
+            boolean knownNew = false;
+            boolean knownOld = false;
+            synchronized (LOCK) {
+                AgeEntry entry = AGE_CACHE.get(key);
+                if (entry != null && entry.isFreshForAge(now)) {
+                    if (formatNewAccountBadge(entry.createdUtcMs, now) != null) {
+                        knownNew = true;
+                    } else {
+                        knownOld = true;
+                    }
+                }
+            }
+            if (knownNew) {
+                insertBabyEmojiIfMissing(tv, key);
+                synchronized (VIEW_LOCK) {
+                    TRACKED_COMMENT_VIEWS.remove(tv);
+                }
+            } else if (knownOld) {
+                synchronized (VIEW_LOCK) {
+                    TRACKED_COMMENT_VIEWS.remove(tv);
+                }
+            } else {
+                synchronized (VIEW_LOCK) {
+                    TRACKED_COMMENT_VIEWS.put(tv, key);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void refreshTrackedCommentViews(Set<String> newUserKeys) {
+        if (newUserKeys == null || newUserKeys.isEmpty() || !sNewAccountBadgeEnabled) return;
+        try {
+            List<Map.Entry<TextView, String>> matches = new java.util.ArrayList<>();
+            synchronized (VIEW_LOCK) {
+                Iterator<Map.Entry<TextView, String>> it = TRACKED_COMMENT_VIEWS.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<TextView, String> e = it.next();
+                    TextView tv = e.getKey();
+                    String key = e.getValue();
+                    if (tv == null || key == null) {
+                        it.remove();
+                        continue;
+                    }
+                    if (newUserKeys.contains(key)) {
+                        matches.add(new java.util.AbstractMap.SimpleEntry<>(tv, key));
+                        it.remove();
+                    }
+                }
+            }
+            for (Map.Entry<TextView, String> m : matches) {
+                TextView tv = m.getKey();
+                String key = m.getValue();
+                if (!tv.isAttachedToWindow()) continue;
+                String currentKey = extractLeadingUsername(tv.getText());
+                if (!key.equals(currentKey)) continue;
+                insertBabyEmojiIfMissing(tv, key);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void insertBabyEmojiIfMissing(TextView tv, String expectedKey) {
+        try {
+            CharSequence text = tv.getText();
+            if (text == null || text.length() == 0) return;
+            int usernameEnd = text.length();
+            int pillEnd = -1;
+            if (text instanceof Spanned) {
+                Spanned sp = (Spanned) text;
+                StyleSpan[] styles = sp.getSpans(0, sp.length(), StyleSpan.class);
+                if (styles != null) {
+                    int best = -1;
+                    for (StyleSpan st : styles) {
+                        if (sp.getSpanStart(st) == 0) {
+                            int se = sp.getSpanEnd(st);
+                            if (se > best) best = se;
+                        }
+                    }
+                    if (best > 0) usernameEnd = best;
+                }
+                PillSpan[] pills = sp.getSpans(0, sp.length(), PillSpan.class);
+                if (pills != null) {
+                    for (PillSpan p : pills) {
+                        int ps = sp.getSpanStart(p);
+                        if (ps == usernameEnd + 1) {
+                            pillEnd = Math.max(pillEnd, sp.getSpanEnd(p));
+                        }
+                    }
+                }
+            }
+            if (usernameEnd == text.length()) {
+                int i = 0;
+                while (i < usernameEnd && Character.isWhitespace(text.charAt(i))) i++;
+                while (i < usernameEnd && !Character.isWhitespace(text.charAt(i))) i++;
+                usernameEnd = i;
+            }
+            int insertPos = computeEmojiInsertIndex(text, usernameEnd, pillEnd);
+            int lookEnd = Math.min(text.length(), insertPos + 4);
+            if (text.subSequence(insertPos, lookEnd).toString().contains(NEW_ACCOUNT_EMOJI)) {
+                return;
+            }
+            SpannableStringBuilder updated = new SpannableStringBuilder(text);
+            updated.insert(insertPos, " " + NEW_ACCOUNT_EMOJI);
+            tv.setText(updated);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------------
     // UserProfileActivity hooks & on-demand account-age lookup
     // ------------------------------------------------------------------
 
@@ -948,7 +1564,7 @@ public final class UserBadges {
             boolean fresh;
             synchronized (LOCK) {
                 AgeEntry entry = AGE_CACHE.get(key);
-                fresh = entry != null && entry.isFresh(now, AGE_CACHE_TTL_MS);
+                fresh = entry != null && entry.isFreshForAge(now);
             }
             if (fresh) return;
 
@@ -965,7 +1581,7 @@ public final class UserBadges {
                 if (!sNewAccountBadgeEnabled) return;
                 synchronized (LOCK) {
                     AgeEntry e = AGE_CACHE.get(targetKey);
-                    if (e != null && e.isFresh(System.currentTimeMillis(), AGE_CACHE_TTL_MS)) {
+                    if (e != null && e.isFreshForAge(System.currentTimeMillis())) {
                         return;
                     }
                 }
@@ -1173,13 +1789,15 @@ public final class UserBadges {
             if (key == null) return;
             UserTag tag = null;
             String ageBadge = null;
+            long ageCreatedUtcMs = 0L;
             long now = System.currentTimeMillis();
             synchronized (LOCK) {
                 tag = TAGS.get(key);
                 if (sNewAccountBadgeEnabled) {
                     AgeEntry e = AGE_CACHE.get(key);
-                    if (e != null && e.isFresh(now, AGE_CACHE_TTL_MS)) {
+                    if (e != null && e.isFreshForAge(now)) {
                         ageBadge = formatNewAccountBadge(e.createdUtcMs, now);
+                        ageCreatedUtcMs = e.createdUtcMs;
                     }
                 }
             }
@@ -1192,10 +1810,11 @@ public final class UserBadges {
             }
             if (ageBadge != null) {
                 if (sub.length() > 0) sub.append(' ');
-                int start = sub.length();
                 sub.append(ageBadge);
-                sub.setSpan(new PillSpan(NEW_ACCOUNT_BG, NEW_ACCOUNT_FG),
-                        start, sub.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                String detail = formatAccountAgeDetail(ageCreatedUtcMs / 1000L, now / 1000L);
+                if (detail != null) {
+                    sub.append(' ').append(detail);
+                }
             }
             setSupportSubtitle(activity, sub.length() > 0 ? sub : null);
         } catch (Throwable ignored) {

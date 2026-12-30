@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-29T18:38:00",
-  "description": "## 2.2.1 — Joey Extended Patches\n\nRollback release cleanly reverting `v2.2.0` (`dfecc3d`) back to `v2.1.0` (`30810e8`).\n\n### Reverted\n* Removes the combined `v2.2.0` battery/startup changes (`BatteryStartupPatch`, `MutedFeedAudio`, `FeedBitmapOptimizer`, expanded `BatteryCleanup` OkHttp eviction), smooth animations (`ScrollAnimations`, `MediaMotion`, `MicroAnimations`), and inline `👶` new-account badge update.\n* Restores the exact `v2.1.0` codebase (including SponsorBlock, horizontal video/GIF scrubbing, multi-thread video downloads, album \"Download all\", RES-style user tags with `NEW · Xd` new-account badges, and link/random/preview fixes).",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.1/patches-2.2.1.mpp",
+  "created_at": "2026-12-30T05:31:29",
+  "description": "## 2.2.2 — Joey Extended Patches\n\nAdds battery-efficient inline `👶` baby face emoji new-account badges directly in comments and profiles (on top of `v2.2.1` — no `v2.2.0` animations or extra battery patches).\n\n### What's New in 2.2.2\n* **Inline `👶` new-account badge (`Media and tweaks`, `Modern UI`):** Replaces the `NEW · Xd` pill with a crisp inline `👶` next to accounts under 30 days old (profile subtitle shows `👶 <age detail>`; RES user tags stay colored pills).\n* **Near-zero battery comment detection:** Uses Joey's built-in bulk OAuth `/api/user_data_by_account_ids` endpoint with a **monotonic top-2 `> 60d` `t2_` base36 ID cutoff** so established accounts are skipped locally with zero network calls. Only recent uncached commenters are queried in one non-blocking batched call per thread (screen-off guarded, 30-day cache for old accounts, 7-day cache for new accounts).\n* **Live comment header refresh:** Automatically inserts `👶` on visible comment headers as soon as a batch returns (recycler-safe, no duplicate emojis).\n* **Works under Modern UI alone:** Added `userBadgesHooksPatch` to `Modern UI`'s dependencies.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.2/patches-2.2.2.mpp",
   "signature_download_url": "",
-  "version": "2.2.1"
+  "version": "2.2.2"
 }
