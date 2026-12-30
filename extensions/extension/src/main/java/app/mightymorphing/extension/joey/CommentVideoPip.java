@@ -121,7 +121,7 @@ public final class CommentVideoPip {
         boolean pendingSwap;
         boolean activityPaused;
 
-        FrameLayout card;
+        PipCardLayout card;
         GradientDrawable cardBorder;
         CornerGripView cornerGrip;
         TextureView miniTexture;
@@ -327,6 +327,19 @@ public final class CommentVideoPip {
         int newX = Math.round(clamp(cx - finalW * 0.5f, boundsLeft, Math.max(boundsLeft, boundsRight - finalW)));
         int newY = Math.round(clamp(cy - finalH * 0.5f, boundsTop, Math.max(boundsTop, boundsBottom - finalH)));
         return new int[]{newX, newY, finalW, finalH};
+    }
+
+    static int[][] computeGestureExclusionBounds(int w, int h, int maxEdgePx) {
+        if (w <= 0 || h <= 0 || maxEdgePx <= 0) return new int[0][0];
+        if (h <= maxEdgePx) {
+            return new int[][]{{0, 0, w, h}};
+        }
+        int topH = maxEdgePx / 2;
+        int botH = maxEdgePx - topH;
+        return new int[][]{
+                {0, 0, w, topH},
+                {0, h - botH, w, h}
+        };
     }
 
     static boolean shouldAutoMinimize(boolean enabled, boolean isPlaying, boolean alreadyFloating,
@@ -1022,7 +1035,7 @@ public final class CommentVideoPip {
         float density = activity.getResources().getDisplayMetrics().density;
         float cornerPx = 12f * density;
 
-        FrameLayout card = new FrameLayout(activity);
+        PipCardLayout card = new PipCardLayout(activity, density);
         card.setTag(TAG_FLOATING_CARD);
         card.setBackgroundColor(Color.BLACK);
         card.setClipToOutline(true);
@@ -1224,6 +1237,7 @@ public final class CommentVideoPip {
                         saveCardScale(activity, session, card.getWidth());
                         saveCardPosition(activity, root, card);
                         updateCornerGrip(activity, root, session);
+                        card.updateSystemGestureExclusion();
                     }
                 });
 
@@ -1318,9 +1332,11 @@ public final class CommentVideoPip {
                             saveCardScale(activity, session, v.getWidth());
                             saveCardPosition(activity, root, v);
                             updateCornerGrip(activity, root, session);
+                            card.updateSystemGestureExclusion();
                         } else if (dragging) {
                             saveCardPosition(activity, root, v);
                             updateCornerGrip(activity, root, session);
+                            card.updateSystemGestureExclusion();
                         } else if (action == MotionEvent.ACTION_UP && !gestureResized[0]) {
                             setControlsVisible(session, !session.controlsVisible);
                         }
@@ -1389,6 +1405,7 @@ public final class CommentVideoPip {
         session.card.setX(clamp(bounds[0] + xFrac * (maxX - bounds[0]), bounds[0], maxX));
         session.card.setY(clamp(bounds[1] + yFrac * (maxY - bounds[1]), bounds[1], maxY));
         updateCornerGrip(activity, root, session);
+        session.card.updateSystemGestureExclusion();
     }
 
     private static void updateCornerGrip(Activity activity, FrameLayout root, Session session) {
@@ -1819,6 +1836,81 @@ public final class CommentVideoPip {
         @Override
         public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /**
+     * Floating mini-player container that prevents Joey's full-screen {@code SlidingSwipeBack}
+     * and Android 10+ edge-back gestures from intercepting drags or corner resizes.
+     */
+    private static final class PipCardLayout extends FrameLayout {
+        private final float density;
+
+        PipCardLayout(Context context, float density) {
+            super(context);
+            this.density = density > 0f ? density : 1f;
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            ViewParent p = getParent();
+            if (p != null && (action == MotionEvent.ACTION_DOWN
+                    || action == MotionEvent.ACTION_POINTER_DOWN
+                    || action == MotionEvent.ACTION_MOVE)) {
+                p.requestDisallowInterceptTouchEvent(true);
+            }
+            boolean handled = super.dispatchTouchEvent(ev);
+            if (p != null && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                p.requestDisallowInterceptTouchEvent(false);
+            }
+            return handled;
+        }
+
+        @Override
+        public boolean canScrollHorizontally(int direction) {
+            return true;
+        }
+
+        @Override
+        public boolean canScrollVertically(int direction) {
+            return true;
+        }
+
+        @Override
+        public void setVisibility(int visibility) {
+            super.setVisibility(visibility);
+            updateSystemGestureExclusion();
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            updateSystemGestureExclusion();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            updateSystemGestureExclusion();
+        }
+
+        void updateSystemGestureExclusion() {
+            if (Build.VERSION.SDK_INT < 29) return;
+            try {
+                if (getVisibility() != View.VISIBLE || getWidth() <= 0 || getHeight() <= 0) {
+                    setSystemGestureExclusionRects(java.util.Collections.emptyList());
+                    return;
+                }
+                int maxEdgePx = Math.round(200f * density);
+                int[][] raw = computeGestureExclusionBounds(getWidth(), getHeight(), maxEdgePx);
+                java.util.ArrayList<Rect> rects = new java.util.ArrayList<>(raw.length);
+                for (int i = 0; i < raw.length; i++) {
+                    rects.add(new Rect(raw[i][0], raw[i][1], raw[i][2], raw[i][3]));
+                }
+                setSystemGestureExclusionRects(rects);
+            } catch (Throwable ignored) {
+            }
         }
     }
 

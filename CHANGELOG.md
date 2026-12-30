@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.10](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.9...v2.2.10) (2026-12-30)
+
+### Bug Fixes
+* **Fixed accidental swipe-back when moving or resizing Comment PiP (`Media and tweaks`, `Modern UI`):**
+  * Replaced the plain `FrameLayout` card container with `PipCardLayout`, calling `requestDisallowInterceptTouchEvent(true)` on `ACTION_DOWN` / `ACTION_POINTER_DOWN` / `ACTION_MOVE` (releasing on `ACTION_UP` / `ACTION_CANCEL`) so Joey's full-screen `SlidingSwipeBack` cannot steal rightward drags or corner resizes.
+  * Returned `true` from `canScrollHorizontally` and `canScrollVertically` as defense-in-depth for `SwipeBack` and `CustomViewPager`.
+  * Added Android 10+ (API 29+) `setSystemGestureExclusionRects` covering the mini-player (automatically splitting tall cards above `200dp` into top and bottom edge bands) and re-syncing on layout, size, visibility, drag-end, and resize-end so OS edge-back gestures don't trigger while grabbing corners near screen edges.
+
+---
+
 ## [2.2.9](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.8...v2.2.9) (2026-12-30)
 
 ### Bug Fixes
