@@ -66,6 +66,16 @@ public final class MediaDownload {
     private static final Map<String, Integer> IDS = new ConcurrentHashMap<>();
     private static final android.util.SparseArray<Bitmap> FLOPPIES = new android.util.SparseArray<>();
     private static final int SAVE_ICON = 0x4d4f0041;
+    private static final int CARD_SLOT = 0x4d4f0042;
+
+    private static final class CardSlot {
+        ViewGroup bar;
+        ImageView button;
+        View sample;
+        View link;
+        int lastSize;
+        android.graphics.ColorFilter lastFilter;
+    }
     private static final ConcurrentLinkedQueue<String> VIDEOS = new ConcurrentLinkedQueue<>();
     private static final Map<String, Boolean> ARMED = new ConcurrentHashMap<>();
     private static boolean naming;
@@ -223,19 +233,42 @@ public final class MediaDownload {
         attach(item, submission, false);
     }
 
+    private static CardSlot slot(View item) {
+        Object existing = item.getTag(CARD_SLOT);
+        if (existing instanceof CardSlot) {
+            CardSlot cached = (CardSlot) existing;
+            if (cached.bar != null && (cached.button == null || cached.button.getParent() == cached.bar)) {
+                return cached;
+            }
+        }
+        View barView = find(item, "actionbar_layout");
+        if (!(barView instanceof ViewGroup)) return null;
+        CardSlot created = new CardSlot();
+        created.bar = (ViewGroup) barView;
+        created.button = (ImageView) findButtonInBar(created.bar);
+        View sample = find(item, "save");
+        if (sample == null || sample.getParent() != created.bar) sample = find(item, "share_icon");
+        created.sample = sample;
+        created.link = find(item, "link_icon");
+        item.setTag(CARD_SLOT, created);
+        return created;
+    }
+
     private static void attach(View item, Object submission, boolean modern) {
         if (item == null) return;
         List<File> files = submission == null ? Collections.<File>emptyList() : cachedFiles(submission);
         catalog(submission, files);
-        View barView = find(item, "actionbar_layout");
-        if (!(barView instanceof ViewGroup)) return;
-        ViewGroup bar = (ViewGroup) barView;
-        ImageView button = (ImageView) button(item);
-        View sample = find(item, "save");
-        if (sample == null || sample.getParent() != bar) sample = find(item, "share_icon");
-        if (button != null && !button.getClass().getName().endsWith("CImageView")) {
+        CardSlot slot = slot(item);
+        if (slot == null) return;
+        ViewGroup bar = slot.bar;
+        ImageView button = slot.button;
+        View sample = slot.sample;
+        if (button != null && (button.getParent() != bar || !button.getClass().getName().endsWith("CImageView"))) {
             bar.removeView(button);
             button = null;
+            slot.button = null;
+            slot.lastSize = 0;
+            slot.lastFilter = null;
         }
         if (button == null) {
             button = joeyIcon(item.getContext());
@@ -249,23 +282,24 @@ public final class MediaDownload {
                         sample.getPaddingRight(), sample.getPaddingBottom());
             }
             button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            paintFloppy(button, sample);
+            paintFloppy(button, sample, slot);
             button.setOnClickListener(MediaDownload::onClick);
             int after = sample != null && sample.getParent() == bar ? bar.indexOfChild(sample) + 1 : bar.getChildCount();
             bar.addView(button, Math.max(0, Math.min(after, bar.getChildCount())));
+            slot.button = button;
         } else {
-            paintFloppy(button, sample);
+            paintFloppy(button, sample, slot);
         }
         POSTS.put(button, submission);
-        int shown = showButton(item, submission, files) ? View.VISIBLE : View.GONE;
+        int shown = showButton(item, submission, files, slot.link) ? View.VISIBLE : View.GONE;
         if (button.getVisibility() != shown) button.setVisibility(shown);
         if (modern) restoreSave(item);
     }
 
     /** Joey already shows the link icon for a non-text post. Keep web links and YouTube off the button. */
-    private static boolean showButton(View item, Object submission, List<File> files) {
+    private static boolean showButton(View item, Object submission, List<File> files, View link) {
         if (submission == null || album(submission)) return false;
-        View link = find(item, "link_icon");
+        if (link == null) link = find(item, "link_icon");
         if (link == null) return false;
         // Post bar may have hidden the link button. Joey's own visibility is kept in a tag.
         int key = resId(item.getContext(), "actionbar_layout", "id");
@@ -284,15 +318,24 @@ public final class MediaDownload {
                 || host.equals("i.imgur.com") || host.contains("redgifs.com");
     }
 
-    static View button(View item) {
-        View barView = find(item, "actionbar_layout");
-        if (!(barView instanceof ViewGroup)) return null;
-        ViewGroup bar = (ViewGroup) barView;
+    private static View findButtonInBar(ViewGroup bar) {
         for (int i = 0; i < bar.getChildCount(); i++) {
             View child = bar.getChildAt(i);
             if (child.getId() == View.NO_ID && BUTTON.equals(child.getTag())) return child;
         }
         return null;
+    }
+
+    static View button(View item) {
+        if (item == null) return null;
+        Object existing = item.getTag(CARD_SLOT);
+        if (existing instanceof CardSlot) {
+            CardSlot cached = (CardSlot) existing;
+            if (cached.button != null && cached.button.getParent() == cached.bar) return cached.button;
+        }
+        View barView = find(item, "actionbar_layout");
+        if (!(barView instanceof ViewGroup)) return null;
+        return findButtonInBar((ViewGroup) barView);
     }
 
     public static void show(Activity activity) {
@@ -815,18 +858,25 @@ public final class MediaDownload {
             new android.graphics.PorterDuffColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_ATOP);
 
     /** Runs on every bind. The bitmap is shared per size and only set when it changes. */
-    private static void paintFloppy(ImageView button, View sample) {
+    private static void paintFloppy(ImageView button, View sample, CardSlot slot) {
         int size = sample != null && sample.getWidth() > 0 ? sample.getWidth()
                 : Math.round(24 * button.getResources().getDisplayMetrics().density);
+        android.graphics.ColorFilter filter = sample instanceof ImageView && ((ImageView) sample).getColorFilter() != null
+                ? ((ImageView) sample).getColorFilter() : WHITE_FILTER;
+        if (slot != null && slot.lastSize == size && slot.lastFilter == filter) {
+            return;
+        }
         Bitmap bitmap = sharedFloppy(size);
         Drawable current = button.getDrawable();
         if (!(current instanceof android.graphics.drawable.BitmapDrawable)
                 || ((android.graphics.drawable.BitmapDrawable) current).getBitmap() != bitmap) {
             button.setImageBitmap(bitmap);
         }
-        android.graphics.ColorFilter filter = sample instanceof ImageView && ((ImageView) sample).getColorFilter() != null
-                ? ((ImageView) sample).getColorFilter() : WHITE_FILTER;
         if (button.getColorFilter() != filter) button.setColorFilter(filter);
+        if (slot != null) {
+            slot.lastSize = size;
+            slot.lastFilter = filter;
+        }
     }
 
     /** The floppy the post bar uses, for the Show and hide menu and the layout editor to match it. */

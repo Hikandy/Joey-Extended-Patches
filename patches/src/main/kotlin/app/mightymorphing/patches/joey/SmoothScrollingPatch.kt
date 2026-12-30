@@ -1,0 +1,370 @@
+package app.mightymorphing.patches.joey
+
+import app.mightymorphing.patches.shared.Constants.JOEY
+import app.mightymorphing.patches.shared.indexOfReference
+import app.mightymorphing.patches.shared.insertAt
+import app.mightymorphing.patches.shared.writeBody
+import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.instructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.util.smali.ExternalLabel
+import com.android.tools.smali.dexlib2.Opcode
+
+private const val SMOOTH = "Lapp/mightymorphing/extension/joey/SmoothScrolling;"
+
+private object UilInitFingerprint : Fingerprint(
+    definingClass = "Lpa/c;",
+    name = "i",
+    returnType = "V",
+    parameters = listOf("Landroid/content/Context;"),
+)
+
+private object CardImageOptionsFingerprint : Fingerprint(
+    definingClass = "Ljc/d;",
+    name = "g0",
+    returnType = "Lb5/c;",
+    parameters = emptyList(),
+)
+
+private object UilMemoryCacheFactoryFingerprint : Fingerprint(
+    definingClass = "Lb5/a;",
+    name = "g",
+    returnType = "Lz4/a;",
+    parameters = listOf("Landroid/content/Context;", "I"),
+)
+
+private object FadeInDisplayerInitFingerprint : Fingerprint(
+    definingClass = "Lf5/b;",
+    name = "<init>",
+    returnType = "V",
+    parameters = listOf("I"),
+)
+
+private object VideoSnapshotFingerprint : Fingerprint(
+    definingClass = "Lx8/f0;",
+    name = "P",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object FeedDragAutoplayFingerprint : Fingerprint(
+    definingClass = "Lja/s;",
+    name = "g",
+    returnType = "V",
+    parameters = listOf("Ljava/lang/Runnable;"),
+)
+
+private object FeedScrollStateListenerFingerprint : Fingerprint(
+    definingClass = "Lja/s\$b;",
+    name = "onScrollStateChanged",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;", "I"),
+)
+
+private object FeedOnScrolledListenerFingerprint : Fingerprint(
+    definingClass = "Lja/s\$b;",
+    name = "onScrolled",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;", "I", "I"),
+)
+
+private object MarkReadNotifyRunnableFingerprint : Fingerprint(
+    definingClass = "Lja/s\$c;",
+    name = "run",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object FeedMarkReadUpwardFingerprint : Fingerprint(
+    definingClass = "Lja/s;",
+    name = "m",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;", "Lx8/b;"),
+)
+
+private object FeedLayoutManagerSetupFingerprint : Fingerprint(
+    definingClass = "Lja/s;",
+    name = "o",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;", "Z"),
+)
+
+private object FeedFragmentCreateViewFingerprint : Fingerprint(
+    definingClass = "Lja/u;",
+    name = "onCreateView",
+    returnType = "Landroid/view/View;",
+    parameters = listOf("Landroid/view/LayoutInflater;", "Landroid/view/ViewGroup;", "Landroid/os/Bundle;"),
+)
+
+private object BbcFragmentCreateViewFingerprint : Fingerprint(
+    definingClass = "Lja/d;",
+    name = "onCreateView",
+    returnType = "Landroid/view/View;",
+    parameters = listOf("Landroid/view/LayoutInflater;", "Landroid/view/ViewGroup;", "Landroid/os/Bundle;"),
+)
+
+private object CommentRecyclerAttachFingerprint : Fingerprint(
+    definingClass = "Lnc/b;",
+    name = "a",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;"),
+)
+
+private object SmoothBaseActivityResumeFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/BaseActivity;",
+    name = "onResume",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object SmoothCommentActivityResumeFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/CommentActivity;",
+    name = "onResume",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+/**
+ * Smooth-scrolling hooks for 120 Hz feeds and comments: UIL RAM caching, decode priority/pool,
+ * cache fade-in skip, TextureView readback skip, deferred drag autoplay, mark-as-read batching,
+ * ahead-of-scroll image preloading, RecyclerView pool/cache/gap/animator tuning, and 120 Hz hints.
+ * No name, so it is not listed separately in Morphe; pulled in by Media and tweaks & Modern UI.
+ */
+internal val smoothScrollingHooksPatch = bytecodePatch {
+    compatibleWith(JOEY)
+    extendWith("extensions/extension.mpe")
+
+    execute {
+        // 1. Lpa/c;.i(Context) — keep v2 = 1 untouched until after z(I)!
+        UilInitFingerprint.method.apply {
+            val zIdx = indexOfReference("Lb5/e\$b;->z(I)Lb5/e\$b;")
+            insertAt(
+                zIdx,
+                """
+                invoke-static {v2}, $SMOOTH->decodeThreadPriority(I)I
+                move-result v2
+                """,
+            )
+            val yIdx = indexOfReference("Lb5/e\$b;->y(I)Lb5/e\$b;")
+            insertAt(
+                yIdx,
+                """
+                invoke-static {v5}, $SMOOTH->decodeThreadPoolSize(I)I
+                move-result v5
+                """,
+            )
+            val resetIdx = indexOfReference("Lb5/c\$b;->A(Z)Lb5/c\$b;")
+            replaceInstruction(
+                resetIdx,
+                "invoke-virtual {v1, v3}, Lb5/c\$b;->A(Z)Lb5/c\$b;",
+            )
+            insertAt(
+                resetIdx,
+                """
+                invoke-static {v2}, $SMOOTH->resetViewBeforeLoading(Z)Z
+                move-result v3
+                """,
+            )
+            val memIdx = indexOfReference("Lb5/c\$b;->v(Z)Lb5/c\$b;")
+            insertAt(
+                memIdx,
+                """
+                invoke-static {v3}, $SMOOTH->cacheInMemory(Z)Z
+                move-result v3
+                """,
+            )
+        }
+
+        // 2. Ljc/d;.g0()Lb5/c; — compute cacheInMemory into v2 so v1 stays 0 for A(Z).
+        CardImageOptionsFingerprint.method.apply {
+            val memIdx = indexOfReference("Lb5/c\$b;->v(Z)Lb5/c\$b;")
+            replaceInstruction(
+                memIdx,
+                "invoke-virtual {v0, v2}, Lb5/c\$b;->v(Z)Lb5/c\$b;",
+            )
+            insertAt(
+                memIdx,
+                """
+                invoke-static {v1}, $SMOOTH->cacheInMemory(Z)Z
+                move-result v2
+                """,
+            )
+        }
+
+        // 3. Lb5/a;.g(Context, I)Lz4/a; — size UIL memory cache to 25% of large heap (32–128 MB).
+        UilMemoryCacheFactoryFingerprint.method.insertAt(
+            0,
+            """
+            invoke-static {p0, p1}, $SMOOTH->computeMemoryCacheSize(Landroid/content/Context;I)I
+            move-result p1
+            """,
+        )
+
+        // 4. Lf5/b;.<init>(I)V — shorten fade duration and skip fade-in for RAM/disk cache hits.
+        writeBody(
+            FadeInDisplayerInitFingerprint.method,
+            4,
+            """
+            invoke-static {p1}, $SMOOTH->fadeDuration(I)I
+            move-result p1
+            const/4 v0, 0x1
+            invoke-static {v0}, $SMOOTH->fadeFromCache(Z)Z
+            move-result v1
+            invoke-direct {p0, p1, v0, v1, v1}, Lf5/b;-><init>(IZZZ)V
+            return-void
+            """,
+        )
+
+        // 5. Lx8/f0;.P()V — skip synchronous TextureView.getBitmap() GPU readback on video pause.
+        VideoSnapshotFingerprint.method.apply {
+            val first = instructions[0]
+            insertAt(
+                0,
+                """
+                invoke-static {p0}, $SMOOTH->shouldSkipVideoSnapshot(Ljava/lang/Object;)Z
+                move-result v0
+                if-eqz v0, :morphe_orig_snapshot
+                return-void
+                """,
+                ExternalLabel("morphe_orig_snapshot", first),
+            )
+        }
+
+        // 6. Lja/s;.g(Runnable) — defer autoplay while user is actively dragging.
+        FeedDragAutoplayFingerprint.method.apply {
+            val first = instructions[0]
+            insertAt(
+                0,
+                """
+                invoke-static {}, $SMOOTH->shouldDeferDragAutoplay()Z
+                move-result v0
+                if-eqz v0, :morphe_orig_drag_play
+                return-void
+                """,
+                ExternalLabel("morphe_orig_drag_play", first),
+            )
+        }
+
+        // 7. Lja/s$b;.onScrollStateChanged(RecyclerView, I) — cancel on scroll, flush & debounce on idle.
+        FeedScrollStateListenerFingerprint.method.apply {
+            val postIdx = indexOfReference("Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z")
+            if (postIdx + 1 < instructions.size && instructions[postIdx + 1].opcode == Opcode.MOVE_RESULT) {
+                throw PatchException("Lja/s\$b;->onScrollStateChanged unexpected move-result after Handler.post")
+            }
+            replaceInstruction(
+                postIdx,
+                "invoke-static {v3, v4}, $SMOOTH->postFeedAutoplay(Landroid/os/Handler;Ljava/lang/Runnable;)V",
+            )
+            insertAt(
+                1,
+                """
+                invoke-static {p0, p1, p2}, $SMOOTH->onFeedScrollStateChanged(Ljava/lang/Object;Ljava/lang/Object;I)V
+                """,
+            )
+        }
+
+        // 8. Lja/s$b;.onScrolled(RecyclerView, I, I) — ahead-of-scroll image preload.
+        // Note: p2 (dx) is unused after invoke-super, and v2 is overwritten immediately after.
+        FeedOnScrolledListenerFingerprint.method.insertAt(
+            1,
+            """
+            iget-object v2, p0, Lja/s${'$'}b;->c:Lx8/b;
+            invoke-static {p1, v2, p3}, $SMOOTH->onFeedScrolled(Ljava/lang/Object;Ljava/lang/Object;I)V
+            """,
+        )
+
+        // 9. Lja/s$c;.run() — defer mark-as-read notifyItemChanged while scrolling.
+        MarkReadNotifyRunnableFingerprint.method.apply {
+            val first = instructions[0]
+            insertAt(
+                0,
+                """
+                iget-object v0, p0, Lja/s${'$'}c;->b:Landroidx/recyclerview/widget/RecyclerView;
+                iget v1, p0, Lja/s${'$'}c;->c:I
+                invoke-static {v0, v1}, $SMOOTH->onMarkReadNotify(Ljava/lang/Object;I)Z
+                move-result v0
+                if-eqz v0, :morphe_orig_mark_read
+                return-void
+                """,
+                ExternalLabel("morphe_orig_mark_read", first),
+            )
+        }
+
+        // 10. Lja/s;.m(RecyclerView, Lx8/b;) — reuse scratch int[] instead of allocating per frame.
+        FeedMarkReadUpwardFingerprint.method.apply {
+            val bIdx = indexOfReference("Landroidx/recyclerview/widget/StaggeredGridLayoutManager;->B([I)[I")
+            if (bIdx < 1 || instructions[bIdx - 1].opcode != Opcode.CONST_4) {
+                throw PatchException("Lja/s;->m expected const/4 v1, 0 before B([I)[I")
+            }
+            replaceInstruction(
+                bIdx - 1,
+                "invoke-static {v0}, $SMOOTH->scratchSpanBuffer(Ljava/lang/Object;)[I",
+            )
+            insertAt(
+                bIdx,
+                "move-result-object v1",
+            )
+        }
+
+        // 11. Feed & comment RecyclerView tuning (cache, pool, prefetch, gap strategy, change animations, pre-warm).
+        FeedLayoutManagerSetupFingerprint.method.apply {
+            val setLmIndices = instructions.mapIndexedNotNull { idx, insn ->
+                val ref = (insn as? com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction)
+                    ?.reference?.toString()
+                if (ref != null && ref.contains("Landroidx/recyclerview/widget/RecyclerView;->setLayoutManager(")) idx else null
+            }
+            if (setLmIndices.size != 2) {
+                throw PatchException("Lja/s;->o expected 2 setLayoutManager calls, found ${setLmIndices.size}")
+            }
+            for (idx in setLmIndices.asReversed()) {
+                insertAt(
+                    idx + 1,
+                    "invoke-static {p1}, $SMOOTH->tuneFeedRecyclerView(Ljava/lang/Object;)V",
+                )
+            }
+        }
+        FeedFragmentCreateViewFingerprint.method.apply {
+            val animIdx = indexOfReference("Landroidx/recyclerview/widget/RecyclerView;->setItemAnimator(")
+            insertAt(
+                animIdx + 1,
+                """
+                iget-object v10, v8, Lja/u;->B:Landroidx/recyclerview/widget/RecyclerView;
+                invoke-static {v10}, $SMOOTH->tuneFeedRecyclerView(Ljava/lang/Object;)V
+                """,
+            )
+        }
+        BbcFragmentCreateViewFingerprint.method.apply {
+            val retIdx = instructions.lastIndex
+            insertAt(
+                retIdx,
+                """
+                iget-object v11, v9, Lja/d;->p:Landroidx/recyclerview/widget/RecyclerView;
+                invoke-static {v11}, $SMOOTH->tuneFeedRecyclerView(Ljava/lang/Object;)V
+                """,
+            )
+        }
+        CommentRecyclerAttachFingerprint.method.apply {
+            val retIdx = instructions.lastIndex
+            insertAt(
+                retIdx,
+                "invoke-static {p0}, $SMOOTH->tuneCommentRecyclerView(Ljava/lang/Object;)V",
+            )
+        }
+
+        // 12. 120 Hz high refresh rate window hint on BaseActivity & CommentActivity resume.
+        SmoothBaseActivityResumeFingerprint.method.apply {
+            insertAt(
+                instructions.lastIndex,
+                "invoke-static {p0}, $SMOOTH->applyHighRefreshRate(Landroid/app/Activity;)V",
+            )
+        }
+        SmoothCommentActivityResumeFingerprint.method.apply {
+            insertAt(
+                instructions.lastIndex,
+                "invoke-static {p0}, $SMOOTH->applyHighRefreshRate(Landroid/app/Activity;)V",
+            )
+        }
+    }
+}

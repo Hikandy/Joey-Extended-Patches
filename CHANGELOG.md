@@ -5,6 +5,20 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.11](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.10...v2.2.11) (2026-12-31)
+
+### Performance & Smoothness
+* **120 Hz Smooth Scrolling Engine (`Media and tweaks`, `Modern UI` — toggle in Morphe Settings → Performance → Smooth scrolling):**
+  * **Enabled UIL RAM bitmap caching (`Lpa/c;.i`, `Ljc/d;.g0`, `Lb5/a;.g`):** Overrides Joey's `cacheInMemory(false)` with a sized LRU memory cache (`25%` of large heap, clamped `32–128 MB`, with `onTrimMemory` cleanup only under critical/complete pressure), disables `resetViewBeforeLoading`, raises UIL decode thread priority (`1` → `4`) and thread pool size (up to `8` cores), and skips `250 ms` `FadeInBitmapDisplayer` animations on RAM/disk cache hits.
+  * **Ahead-of-scroll image preloading (`Lja/s$b;.onScrolled`):** Preloads upcoming post preview images (`4` down / `3` up) into UIL's RAM cache with bounded 96-URL LRU deduplication.
+  * **Eliminated mid-scroll GPU readbacks (`Lx8/f0;.P`):** Skips synchronous `TextureView.getBitmap()` readbacks when autoplaying videos pause during scroll, eliminating major UI-thread stalls and Large Object Space bitmap GC churn.
+  * **Deferred drag autoplay & mark-as-read batching (`Lja/s;.g`, `Lja/s$b;`, `Lja/s$c;`, `Lja/s;.m`):** Stops spinning up `SimpleExoPlayer` / `Codec2Client` mid-drag, debounces idle autoplay by `140 ms`, defers mark-as-read `notifyItemChanged` rebinds until scroll hits idle, and reuses a thread-local scratch `int[]` buffer in `Lja/s;.m()`.
+  * **Tuned feed & comment `RecyclerView`s (`Lja/s;.o`, `Lja/u;.onCreateView`, `Lja/d;.onCreateView`, `Lnc/b;.a`):** Raises `itemViewCacheSize` (`12` feed / `14` comments) and `RecycledViewPool` caps (`20` feed / `24` comments), enables item prefetch, sets `GAP_HANDLING_NONE` for 1-column `StaggeredGridLayoutManager`, disables `SimpleItemAnimator` change cross-fade animations, and pre-warms up to 4 submission `ViewHolder`s during idle frames.
+  * **120 Hz refresh rate window hint (`BaseActivity.onResume`, `CommentActivity.onResume`):** Requests the display's highest native refresh rate mode at current resolution.
+  * **Per-bind extension fast paths (`PostLayout.begin`, `MediaDownload.attach`):** Short-circuits `PostLayout.begin()` immediately in Classic UI and caches per-card view slots + last floppy tint/size in `MediaDownload`.
+
+---
+
 ## [2.2.10](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.9...v2.2.10) (2026-12-30)
 
 ### Bug Fixes

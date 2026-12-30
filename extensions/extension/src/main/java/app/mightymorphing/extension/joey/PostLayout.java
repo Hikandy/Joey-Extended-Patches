@@ -216,9 +216,9 @@ public final class PostLayout {
 
     public static void begin(Object card) {
         if (card == null) return;
-        BINDING.put(card, Boolean.TRUE);
         View item = itemOf(card);
-        if (item == null) return;
+        if (item == null || !ModernUi.isModernUiEnabled(item.getContext())) return;
+        BINDING.put(card, Boolean.TRUE);
         int key = id(item, "actionbar_layout");
         if (key == 0) return;
         for (String[] def : ACTIONS) {

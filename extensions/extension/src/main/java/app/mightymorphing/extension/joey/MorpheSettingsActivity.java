@@ -364,6 +364,20 @@ public final class MorpheSettingsActivity extends Activity {
                     CommentNavigation.isJumpButtonEnabled(activity),
                     (btn, checked) -> CommentNavigation.setJumpButtonEnabled(activity, checked)));
             column.addView(navCard);
+
+            LinearLayout perfCard = new LinearLayout(activity);
+            perfCard.setOrientation(LinearLayout.VERTICAL);
+            applyCardContainer(perfCard, activity, density);
+            perfCard.setLayoutParams(cardLayoutParams(activity, density));
+            perfCard.addView(sectionTitle(activity, "Performance"));
+            perfCard.addView(toggleRow(activity, "Smooth scrolling",
+                    "RAM image cache, ahead-of-scroll preloading, 120 Hz refresh hint, deferred video autoplay, and larger RecyclerView pools (may use more RAM/battery)",
+                    SmoothScrolling.isEnabled(activity),
+                    (btn, checked) -> {
+                        SmoothScrolling.setEnabled(activity, checked);
+                        SmoothScrolling.applyHighRefreshRate(activity);
+                    }));
+            column.addView(perfCard);
         }
         if (MorpheSettings.modernUiControls()) {
             LinearLayout themeCard = new LinearLayout(activity);
