@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.8](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.7...v2.2.8) (2026-12-30)
+
+### New Features
+* **Corner-drag & pinch resizing for Comment PiP Mini-Player (`Media and tweaks`, `Modern UI`):**
+  * Drag any of the 4 corners (`28dp` hit zones) of the floating comment mini-player to resize smoothly like YouTube's PiP window — locks the video's exact aspect ratio, pins the opposite corner, clamps safely inside viewport bounds, and scales up to `94%` width / `62%` height.
+  * Also supports **2-finger pinch-to-resize** around the mini-player's center.
+  * Shows a subtle L-shaped corner grip (`CornerGripView`) that automatically moves to the free inner corner facing the screen center, highlights the border with a light haptic tick while resizing, and persists your preferred size (`comment_pip_scale`) across sessions and Morphe Backup.
+
+---
+
 ## [2.2.7](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.6...v2.2.7) (2026-12-30)
 
 ### Bug Fixes

@@ -273,7 +273,7 @@ public final class MorpheSettingsActivity extends Activity {
                     }));
             media.addView(pipAutoEnter);
             media.addView(toggleRow(activity, "Comment scroll mini-player (PiP)",
-                    "Auto-minimize playing post videos into a hovering mini-player when scrolling down into comments",
+                    "Auto-minimize playing post videos into a hovering mini-player when scrolling down (drag a corner or pinch to resize)",
                     CommentVideoPip.isEnabled(activity),
                     (btn, checked) -> CommentVideoPip.setEnabled(activity, checked)));
             media.addView(toggleRow(activity, "Imgur albums in viewer",

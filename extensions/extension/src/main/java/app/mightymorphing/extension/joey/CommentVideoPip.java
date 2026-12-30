@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
@@ -18,7 +19,9 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -47,6 +50,16 @@ public final class CommentVideoPip {
     static final String KEY_ENABLED = "comment_video_pip_enabled";
     private static final String KEY_X_FRAC = "comment_pip_x_frac";
     private static final String KEY_Y_FRAC = "comment_pip_y_frac";
+    private static final String KEY_SCALE = "comment_pip_scale";
+
+    static final float MIN_USER_SCALE = 0.55f;
+    static final float MAX_USER_SCALE = 2.6f;
+
+    static final int CORNER_NONE = 0;
+    static final int CORNER_TOP_LEFT = 1;
+    static final int CORNER_TOP_RIGHT = 2;
+    static final int CORNER_BOTTOM_LEFT = 3;
+    static final int CORNER_BOTTOM_RIGHT = 4;
 
     private static final int TAG_RV_WATCHER = 0x4d4f0110;
     private static final int TAG_FLOATING_CARD = 0x4d4f0111;
@@ -106,6 +119,8 @@ public final class CommentVideoPip {
         boolean activityPaused;
 
         FrameLayout card;
+        GradientDrawable cardBorder;
+        CornerGripView cornerGrip;
         TextureView miniTexture;
         View controlsOverlay;
         ImageView playBtn;
@@ -124,28 +139,191 @@ public final class CommentVideoPip {
     // ---- Pure Java helpers (JVM unit-tested) ----
 
     static int[] computeMiniWindowSize(int videoW, int videoH, float density, int maxWidthPx, int maxHeightPx) {
+        return computeMiniWindowSize(videoW, videoH, density, maxWidthPx, maxHeightPx, 1.0f);
+    }
+
+    static int[] computeMiniWindowSize(int videoW, int videoH, float density,
+                                       int maxWidthPx, int maxHeightPx, float userScale) {
         if (density <= 0f) density = 1f;
+        float ratio = clampedMiniAspectRatio(videoW, videoH);
+        float scale = clamp(Float.isFinite(userScale) ? userScale : 1.0f, MIN_USER_SCALE, MAX_USER_SCALE);
+
+        float baseDp = (ratio >= 1f ? 184f : 132f) * scale;
+        int w = Math.round(baseDp * density);
+        int h = Math.round(w / ratio);
+
+        int minW = Math.round(116f * density);
+        int minH = Math.round(76f * density);
+        if (maxWidthPx > 0 && minW > maxWidthPx) minW = maxWidthPx;
+        if (maxHeightPx > 0 && minH > maxHeightPx) minH = maxHeightPx;
+
+        float minHFromBoth = Math.max((float) minH, (float) minW / ratio);
+        float maxHFromBoth = Float.MAX_VALUE;
+        if (maxWidthPx > 0) maxHFromBoth = Math.min(maxHFromBoth, (float) maxWidthPx / ratio);
+        if (maxHeightPx > 0) maxHFromBoth = Math.min(maxHFromBoth, (float) maxHeightPx);
+
+        float fh = h;
+        if (maxHFromBoth < minHFromBoth) {
+            fh = maxHFromBoth;
+        } else {
+            fh = clamp(fh, minHFromBoth, maxHFromBoth);
+        }
+        int finalH = Math.max(1, Math.round(fh));
+        int finalW = Math.max(1, Math.round(fh * ratio));
+        if (maxWidthPx > 0 && finalW > maxWidthPx) finalW = maxWidthPx;
+        if (maxHeightPx > 0 && finalH > maxHeightPx) finalH = maxHeightPx;
+        return new int[]{finalW, finalH};
+    }
+
+    static float clampedMiniAspectRatio(int videoW, int videoH) {
         float ratio = (videoW > 0 && videoH > 0) ? ((float) videoW / (float) videoH) : (16f / 9f);
         if (!Float.isFinite(ratio) || ratio <= 0f) ratio = 16f / 9f;
         if (ratio < MIN_MINI_ASPECT) ratio = MIN_MINI_ASPECT;
         if (ratio > MAX_MINI_ASPECT) ratio = MAX_MINI_ASPECT;
+        return ratio;
+    }
 
-        float baseDp = ratio >= 1f ? 184f : 132f;
-        int w = Math.round(baseDp * density);
-        int h = Math.round(w / ratio);
+    static int detectResizeCorner(float localX, float localY, int viewW, int viewH, float hitPx) {
+        if (viewW <= 0 || viewH <= 0 || hitPx <= 0f) return CORNER_NONE;
+        float hz = Math.min(hitPx, Math.min(viewW, viewH) * 0.36f);
+        boolean left = localX <= hz;
+        boolean right = localX >= viewW - hz;
+        boolean top = localY <= hz;
+        boolean bottom = localY >= viewH - hz;
+        if (top && left) return CORNER_TOP_LEFT;
+        if (top && right) return CORNER_TOP_RIGHT;
+        if (bottom && left) return CORNER_BOTTOM_LEFT;
+        if (bottom && right) return CORNER_BOTTOM_RIGHT;
+        return CORNER_NONE;
+    }
 
-        if (maxWidthPx > 0 && w > maxWidthPx) {
-            w = maxWidthPx;
-            h = Math.round(w / ratio);
+    static int computeInnerCorner(float cardX, float cardY, int cardW, int cardH,
+                                  int boundsLeft, int boundsTop, int boundsRight, int boundsBottom) {
+        float cardCx = cardX + cardW * 0.5f;
+        float cardCy = cardY + cardH * 0.5f;
+        float boundsCx = (boundsLeft + boundsRight) * 0.5f;
+        float boundsCy = (boundsTop + boundsBottom) * 0.5f;
+        boolean onRight = cardCx >= boundsCx;
+        boolean onBottom = cardCy >= boundsCy;
+        if (onBottom) {
+            return onRight ? CORNER_TOP_LEFT : CORNER_TOP_RIGHT;
         }
-        if (maxHeightPx > 0 && h > maxHeightPx) {
-            h = maxHeightPx;
-            w = Math.round(h * ratio);
+        return onRight ? CORNER_BOTTOM_LEFT : CORNER_BOTTOM_RIGHT;
+    }
+
+    static int[] computeCornerResize(int corner, float startX, float startY, int startW, int startH,
+                                     float dx, float dy, float aspectRatio,
+                                     int minW, int minH, int maxW, int maxH,
+                                     int boundsLeft, int boundsTop, int boundsRight, int boundsBottom) {
+        float r = (!Float.isFinite(aspectRatio) || aspectRatio <= 0f) ? (16f / 9f) : aspectRatio;
+        float anchorX, anchorY, availW, availH, targetW, targetH;
+        switch (corner) {
+            case CORNER_TOP_LEFT:
+                anchorX = startX + startW;
+                anchorY = startY + startH;
+                availW = anchorX - boundsLeft;
+                availH = anchorY - boundsTop;
+                targetW = startW - dx;
+                targetH = startH - dy;
+                break;
+            case CORNER_TOP_RIGHT:
+                anchorX = startX;
+                anchorY = startY + startH;
+                availW = boundsRight - anchorX;
+                availH = anchorY - boundsTop;
+                targetW = startW + dx;
+                targetH = startH - dy;
+                break;
+            case CORNER_BOTTOM_LEFT:
+                anchorX = startX + startW;
+                anchorY = startY;
+                availW = anchorX - boundsLeft;
+                availH = boundsBottom - anchorY;
+                targetW = startW - dx;
+                targetH = startH + dy;
+                break;
+            case CORNER_BOTTOM_RIGHT:
+            default:
+                anchorX = startX;
+                anchorY = startY;
+                availW = boundsRight - anchorX;
+                availH = boundsBottom - anchorY;
+                targetW = startW + dx;
+                targetH = startH + dy;
+                break;
         }
-        int minPx = Math.max(1, Math.round(84f * density));
-        if (w < minPx && maxWidthPx >= minPx) w = minPx;
-        if (h < minPx && maxHeightPx >= minPx) h = minPx;
-        return new int[]{Math.max(1, w), Math.max(1, h)};
+
+        float projH = (targetW * r + targetH) / (r * r + 1f);
+        float minHFromBoth = Math.max((float) minH, (float) minW / r);
+        float maxHFromBoth = Math.min((float) maxH, (float) maxW / r);
+        float maxHByBounds = Math.min(Math.max(1f, availH), Math.max(1f, availW) / r);
+        float maxHAllowed = Math.min(maxHFromBoth, maxHByBounds);
+
+        float finalHf;
+        if (maxHAllowed < minHFromBoth) {
+            finalHf = Math.max(1f, maxHAllowed);
+        } else {
+            finalHf = clamp(projH, minHFromBoth, maxHAllowed);
+        }
+
+        int finalH = Math.max(1, Math.round(finalHf));
+        int finalW = Math.max(1, Math.round(finalHf * r));
+
+        float newX, newY;
+        switch (corner) {
+            case CORNER_TOP_LEFT:
+                newX = anchorX - finalW;
+                newY = anchorY - finalH;
+                break;
+            case CORNER_TOP_RIGHT:
+                newX = anchorX;
+                newY = anchorY - finalH;
+                break;
+            case CORNER_BOTTOM_LEFT:
+                newX = anchorX - finalW;
+                newY = anchorY;
+                break;
+            case CORNER_BOTTOM_RIGHT:
+            default:
+                newX = anchorX;
+                newY = anchorY;
+                break;
+        }
+
+        int clampedX = Math.round(clamp(newX, boundsLeft, Math.max(boundsLeft, boundsRight - finalW)));
+        int clampedY = Math.round(clamp(newY, boundsTop, Math.max(boundsTop, boundsBottom - finalH)));
+        return new int[]{clampedX, clampedY, finalW, finalH};
+    }
+
+    static int[] computePinchResize(float startX, float startY, int startW, int startH,
+                                    float scaleFactor, float aspectRatio,
+                                    int minW, int minH, int maxW, int maxH,
+                                    int boundsLeft, int boundsTop, int boundsRight, int boundsBottom) {
+        float r = (!Float.isFinite(aspectRatio) || aspectRatio <= 0f) ? (16f / 9f) : aspectRatio;
+        float sf = (!Float.isFinite(scaleFactor) || scaleFactor <= 0f) ? 1f : scaleFactor;
+        float cx = startX + startW * 0.5f;
+        float cy = startY + startH * 0.5f;
+        float boundsW = Math.max(1f, boundsRight - boundsLeft);
+        float boundsH = Math.max(1f, boundsBottom - boundsTop);
+
+        float targetH = startH * sf;
+        float minHFromBoth = Math.max((float) minH, (float) minW / r);
+        float maxHFromBoth = Math.min((float) maxH, (float) maxW / r);
+        float maxHByBounds = Math.min(boundsH, boundsW / r);
+        float maxHAllowed = Math.min(maxHFromBoth, maxHByBounds);
+
+        float finalHf;
+        if (maxHAllowed < minHFromBoth) {
+            finalHf = Math.max(1f, maxHAllowed);
+        } else {
+            finalHf = clamp(targetH, minHFromBoth, maxHAllowed);
+        }
+
+        int finalH = Math.max(1, Math.round(finalHf));
+        int finalW = Math.max(1, Math.round(finalHf * r));
+        int newX = Math.round(clamp(cx - finalW * 0.5f, boundsLeft, Math.max(boundsLeft, boundsRight - finalW)));
+        int newY = Math.round(clamp(cy - finalH * 0.5f, boundsTop, Math.max(boundsTop, boundsBottom - finalH)));
+        return new int[]{newX, newY, finalW, finalH};
     }
 
     static boolean shouldAutoMinimize(boolean enabled, boolean isPlaying, boolean alreadyFloating,
@@ -604,6 +782,7 @@ public final class CommentVideoPip {
         border.setCornerRadius(cornerPx);
         border.setStroke(Math.max(1, Math.round(1f * density)), 0x44FFFFFF);
         card.setForeground(border);
+        session.cardBorder = border;
 
         TextureView tex = new TextureView(activity);
         tex.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
@@ -636,6 +815,14 @@ public final class CommentVideoPip {
         });
         card.addView(tex, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Subtle visual corner resize grip on the free inner corner (sits below interactive controls)
+        CornerGripView grip = new CornerGripView(activity, density);
+        grip.setClickable(false);
+        grip.setFocusable(false);
+        int gripSize = Math.round(24f * density);
+        card.addView(grip, new FrameLayout.LayoutParams(gripSize, gripSize, Gravity.BOTTOM | Gravity.START));
+        session.cornerGrip = grip;
 
         // Interactive overlay (hidden initially, toggled by single tap)
         FrameLayout overlay = new FrameLayout(activity);
@@ -713,30 +900,141 @@ public final class CommentVideoPip {
         card.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Drag-to-move + tap-to-toggle-controls on card
+        // Unified touch handler: corner-drag resize, 2-finger pinch resize, body drag-to-move, tap toggle controls
         final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        final float cornerHitPx = 28f * density;
+        final int minResizeW = Math.round(116f * density);
+        final int minResizeH = Math.round(76f * density);
+        final int borderIdleStroke = Math.max(1, Math.round(1f * density));
+        final int borderActiveStroke = Math.max(2, Math.round(1.5f * density));
+
+        final boolean[] gesturePinching = new boolean[1];
+        final boolean[] gestureResized = new boolean[1];
+        final float[] pinchStartRect = new float[4]; // x, y, w, h
+        final float[] pinchTotalScale = new float[]{1f};
+
+        final ScaleGestureDetector scaleDetector = new ScaleGestureDetector(activity,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScaleBegin(ScaleGestureDetector detector) {
+                        gesturePinching[0] = true;
+                        gestureResized[0] = true;
+                        pinchStartRect[0] = card.getX();
+                        pinchStartRect[1] = card.getY();
+                        pinchStartRect[2] = card.getWidth();
+                        pinchStartRect[3] = card.getHeight();
+                        pinchTotalScale[0] = 1f;
+                        if (session.controlsVisible) setControlsVisible(session, false);
+                        if (session.cardBorder != null) {
+                            session.cardBorder.setStroke(borderActiveStroke, 0xAAFFFFFF);
+                        }
+                        card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onScale(ScaleGestureDetector detector) {
+                        pinchTotalScale[0] *= detector.getScaleFactor();
+                        int[] bounds = safeBounds(activity, root);
+                        int availW = Math.max(1, bounds[2] - bounds[0]);
+                        int availH = Math.max(1, bounds[3] - bounds[1]);
+                        int maxW = Math.round(availW * 0.94f);
+                        int maxH = Math.round(availH * 0.62f);
+                        float ar = clampedMiniAspectRatio(session.videoWidth, session.videoHeight);
+                        int[] res = computePinchResize(
+                                pinchStartRect[0], pinchStartRect[1],
+                                Math.round(pinchStartRect[2]), Math.round(pinchStartRect[3]),
+                                pinchTotalScale[0], ar, minResizeW, minResizeH, maxW, maxH,
+                                bounds[0], bounds[1], bounds[2], bounds[3]);
+                        applyCardGeometry(card, res[0], res[1], res[2], res[3]);
+                        return true;
+                    }
+
+                    @Override
+                    public void onScaleEnd(ScaleGestureDetector detector) {
+                        if (session.cardBorder != null) {
+                            session.cardBorder.setStroke(borderIdleStroke, 0x44FFFFFF);
+                        }
+                        saveCardScale(activity, session, card.getWidth());
+                        saveCardPosition(activity, root, card);
+                        updateCornerGrip(activity, root, session);
+                    }
+                });
+
         card.setOnTouchListener(new View.OnTouchListener() {
             float downRawX, downRawY;
             float startX, startY;
+            int startW, startH;
+            int activeCorner;
             boolean dragging;
+            boolean resizing;
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
-                switch (ev.getActionMasked()) {
+                scaleDetector.onTouchEvent(ev);
+                int action = ev.getActionMasked();
+                if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                    dragging = false;
+                    resizing = false;
+                    activeCorner = CORNER_NONE;
+                    return true;
+                }
+                if (gesturePinching[0]) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        gesturePinching[0] = false;
+                        gestureResized[0] = false;
+                        if (session.cardBorder != null) {
+                            session.cardBorder.setStroke(borderIdleStroke, 0x44FFFFFF);
+                        }
+                        saveCardScale(activity, session, v.getWidth());
+                        saveCardPosition(activity, root, v);
+                        updateCornerGrip(activity, root, session);
+                    }
+                    return true;
+                }
+                switch (action) {
                     case MotionEvent.ACTION_DOWN:
                         downRawX = ev.getRawX();
                         downRawY = ev.getRawY();
                         startX = v.getX();
                         startY = v.getY();
+                        startW = v.getWidth();
+                        startH = v.getHeight();
+                        activeCorner = detectResizeCorner(ev.getX(), ev.getY(), startW, startH, cornerHitPx);
                         dragging = false;
+                        resizing = false;
+                        gestureResized[0] = false;
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float dx = ev.getRawX() - downRawX;
                         float dy = ev.getRawY() - downRawY;
-                        if (!dragging && (dx * dx + dy * dy) > touchSlop * touchSlop) {
-                            dragging = true;
+                        boolean pastSlop = (dx * dx + dy * dy) > touchSlop * touchSlop;
+                        if (!dragging && !resizing && pastSlop) {
+                            if (activeCorner != CORNER_NONE) {
+                                resizing = true;
+                                gestureResized[0] = true;
+                                if (session.controlsVisible) setControlsVisible(session, false);
+                                if (session.cardBorder != null) {
+                                    session.cardBorder.setStroke(borderActiveStroke, 0xAAFFFFFF);
+                                }
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            } else {
+                                dragging = true;
+                            }
                         }
-                        if (dragging) {
+                        if (resizing) {
+                            int[] bounds = safeBounds(activity, root);
+                            int availW = Math.max(1, bounds[2] - bounds[0]);
+                            int availH = Math.max(1, bounds[3] - bounds[1]);
+                            int maxW = Math.round(availW * 0.94f);
+                            int maxH = Math.round(availH * 0.62f);
+                            float ar = clampedMiniAspectRatio(session.videoWidth, session.videoHeight);
+                            int[] res = computeCornerResize(
+                                    activeCorner, startX, startY, startW, startH, dx, dy, ar,
+                                    minResizeW, minResizeH, maxW, maxH,
+                                    bounds[0], bounds[1], bounds[2], bounds[3]);
+                            applyCardGeometry(v, res[0], res[1], res[2], res[3]);
+                        } else if (dragging) {
                             int[] bounds = safeBounds(activity, root);
                             float maxX = Math.max(bounds[0], bounds[2] - v.getWidth());
                             float maxY = Math.max(bounds[1], bounds[3] - v.getHeight());
@@ -747,11 +1045,22 @@ public final class CommentVideoPip {
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        if (dragging) {
+                        if (resizing) {
+                            if (session.cardBorder != null) {
+                                session.cardBorder.setStroke(borderIdleStroke, 0x44FFFFFF);
+                            }
+                            saveCardScale(activity, session, v.getWidth());
                             saveCardPosition(activity, root, v);
-                        } else if (ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                            updateCornerGrip(activity, root, session);
+                        } else if (dragging) {
+                            saveCardPosition(activity, root, v);
+                            updateCornerGrip(activity, root, session);
+                        } else if (action == MotionEvent.ACTION_UP && !gestureResized[0]) {
                             setControlsVisible(session, !session.controlsVisible);
                         }
+                        resizing = false;
+                        dragging = false;
+                        activeCorner = CORNER_NONE;
                         return true;
                     default:
                         return false;
@@ -770,6 +1079,20 @@ public final class CommentVideoPip {
         root.addView(card, initLp);
     }
 
+    private static void applyCardGeometry(View card, int x, int y, int w, int h) {
+        ViewGroup.LayoutParams lp = card.getLayoutParams();
+        if (lp != null && (lp.width != w || lp.height != h)) {
+            lp.width = w;
+            lp.height = h;
+            card.setLayoutParams(lp);
+            if (Build.VERSION.SDK_INT >= 21) {
+                card.invalidateOutline();
+            }
+        }
+        card.setX(x);
+        card.setY(y);
+    }
+
     private static void resizeAndClampCard(Activity activity, Session session) {
         if (session.card == null || !(session.card.getParent() instanceof FrameLayout)) return;
         FrameLayout root = (FrameLayout) session.card.getParent();
@@ -777,24 +1100,74 @@ public final class CommentVideoPip {
         int[] bounds = safeBounds(activity, root);
         int availW = Math.max(1, bounds[2] - bounds[0]);
         int availH = Math.max(1, bounds[3] - bounds[1]);
+        SharedPreferences sp = prefs(activity);
+        float userScale = sp.getFloat(KEY_SCALE, 1.0f);
         int[] size = computeMiniWindowSize(
                 session.videoWidth, session.videoHeight, density,
-                Math.round(availW * 0.58f), Math.round(availH * 0.45f));
+                Math.round(availW * 0.94f), Math.round(availH * 0.62f), userScale);
 
         ViewGroup.LayoutParams lp = session.card.getLayoutParams();
         if (lp.width != size[0] || lp.height != size[1]) {
             lp.width = size[0];
             lp.height = size[1];
             session.card.setLayoutParams(lp);
+            if (Build.VERSION.SDK_INT >= 21) {
+                session.card.invalidateOutline();
+            }
         }
 
-        SharedPreferences sp = prefs(activity);
         float maxX = Math.max(bounds[0], bounds[2] - size[0]);
         float maxY = Math.max(bounds[1], bounds[3] - size[1]);
         float xFrac = sp.getFloat(KEY_X_FRAC, 1f);
         float yFrac = sp.getFloat(KEY_Y_FRAC, 0f);
         session.card.setX(clamp(bounds[0] + xFrac * (maxX - bounds[0]), bounds[0], maxX));
         session.card.setY(clamp(bounds[1] + yFrac * (maxY - bounds[1]), bounds[1], maxY));
+        updateCornerGrip(activity, root, session);
+    }
+
+    private static void updateCornerGrip(Activity activity, FrameLayout root, Session session) {
+        if (session.cornerGrip == null || session.card == null) return;
+        int[] bounds = safeBounds(activity, root);
+        ViewGroup.LayoutParams rawLp = session.card.getLayoutParams();
+        int cardW = session.card.getWidth() > 0 ? session.card.getWidth() : (rawLp != null ? rawLp.width : 0);
+        int cardH = session.card.getHeight() > 0 ? session.card.getHeight() : (rawLp != null ? rawLp.height : 0);
+        int corner = computeInnerCorner(
+                session.card.getX(), session.card.getY(), cardW, cardH,
+                bounds[0], bounds[1], bounds[2], bounds[3]);
+        int gravity;
+        switch (corner) {
+            case CORNER_TOP_LEFT:
+                gravity = Gravity.TOP | Gravity.START;
+                break;
+            case CORNER_TOP_RIGHT:
+                gravity = Gravity.TOP | Gravity.END;
+                break;
+            case CORNER_BOTTOM_RIGHT:
+                gravity = Gravity.BOTTOM | Gravity.END;
+                break;
+            case CORNER_BOTTOM_LEFT:
+            default:
+                gravity = Gravity.BOTTOM | Gravity.START;
+                break;
+        }
+        if (session.cornerGrip.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams glp = (FrameLayout.LayoutParams) session.cornerGrip.getLayoutParams();
+            if (glp.gravity != gravity) {
+                glp.gravity = gravity;
+                session.cornerGrip.setLayoutParams(glp);
+            }
+        }
+        session.cornerGrip.setCorner(corner);
+    }
+
+    private static void saveCardScale(Activity activity, Session session, int widthPx) {
+        if (widthPx <= 0) return;
+        float density = activity.getResources().getDisplayMetrics().density;
+        if (density <= 0f) density = 1f;
+        float ratio = clampedMiniAspectRatio(session.videoWidth, session.videoHeight);
+        float baseDp = ratio >= 1f ? 184f : 132f;
+        float scale = clamp(widthPx / (baseDp * density), MIN_USER_SCALE, MAX_USER_SCALE);
+        prefs(activity).edit().putFloat(KEY_SCALE, scale).apply();
     }
 
     private static void saveCardPosition(Activity activity, FrameLayout root, View card) {
@@ -1161,6 +1534,73 @@ public final class CommentVideoPip {
         @Override
         public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** Subtle L-shaped corner resize grip drawn on the mini-player's free inner corner. */
+    private static final class CornerGripView extends View {
+        private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final float inset;
+        private final float arm;
+        private int corner = CORNER_BOTTOM_LEFT;
+
+        CornerGripView(Context context, float density) {
+            super(context);
+            inset = 5f * density;
+            arm = 9f * density;
+            halo.setColor(0x88000000);
+            halo.setStyle(Paint.Style.STROKE);
+            halo.setStrokeCap(Paint.Cap.ROUND);
+            halo.setStrokeJoin(Paint.Join.ROUND);
+            halo.setStrokeWidth(4.0f * density);
+
+            stroke.setColor(0xDDFFFFFF);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setStrokeWidth(2.2f * density);
+        }
+
+        void setCorner(int corner) {
+            if (this.corner != corner) {
+                this.corner = corner;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            path.reset();
+            switch (corner) {
+                case CORNER_TOP_LEFT:
+                    path.moveTo(inset, inset + arm);
+                    path.lineTo(inset, inset);
+                    path.lineTo(inset + arm, inset);
+                    break;
+                case CORNER_TOP_RIGHT:
+                    path.moveTo(w - inset - arm, inset);
+                    path.lineTo(w - inset, inset);
+                    path.lineTo(w - inset, inset + arm);
+                    break;
+                case CORNER_BOTTOM_RIGHT:
+                    path.moveTo(w - inset - arm, h - inset);
+                    path.lineTo(w - inset, h - inset);
+                    path.lineTo(w - inset, h - inset - arm);
+                    break;
+                case CORNER_BOTTOM_LEFT:
+                default:
+                    path.moveTo(inset, h - inset - arm);
+                    path.lineTo(inset, h - inset);
+                    path.lineTo(inset + arm, h - inset);
+                    break;
+            }
+            canvas.drawPath(path, halo);
+            canvas.drawPath(path, stroke);
         }
     }
 }
