@@ -299,6 +299,10 @@ public final class MorpheSettingsActivity extends Activity {
                     "Show resolution, size, codec and details on photos, videos and GIFs",
                     MorpheSettings.imageMetadataBadge(activity),
                     (btn, checked) -> MorpheSettings.saveImageMetadataBadge(activity, checked)));
+            media.addView(toggleRow(activity, "Remove share-as-image branding",
+                    "Omit the Joey for Reddit footer at the bottom of shared post and comment screenshots",
+                    MorpheSettings.removeShareImageWatermark(activity),
+                    (btn, checked) -> MorpheSettings.saveRemoveShareImageWatermark(activity, checked)));
             column.addView(media);
 
             LinearLayout linksAndUsers = new LinearLayout(activity);

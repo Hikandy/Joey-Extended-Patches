@@ -40,6 +40,7 @@ public final class MorpheSettings {
     private static final String KEY_YT_QUALITY = "youtube_exoplayer_quality";
     private static final String KEY_IMAGE_DOWNLOAD_THREADS = "image_download_threads";
     private static final String KEY_IMAGE_METADATA_BADGE = "image_metadata_badge";
+    private static final String KEY_REMOVE_SHARE_WATERMARK = "remove_share_image_watermark";
     private static final String KEY_LIMIT = "comment_media_limit_mb";
     private static final String KEY_LINK_PREVIEW_LIMIT = "link_preview_limit";
     private static final String KEY_TOOLTIPS = "tooltips_disabled";
@@ -72,6 +73,7 @@ public final class MorpheSettings {
     private static volatile Boolean sYoutubeFeedAutoplay;
     private static volatile Integer sImageDownloadThreads;
     private static volatile Boolean sImageMetadataBadge;
+    private static volatile Boolean sRemoveShareImageWatermark;
     private static volatile boolean sPrefsWatched;
     private static final SharedPreferences.OnSharedPreferenceChangeListener PREFS_WATCH =
             (sp, key) -> clearCache(key);
@@ -463,6 +465,27 @@ public final class MorpheSettings {
         watchedPrefs(context).edit().putBoolean(KEY_IMAGE_METADATA_BADGE, enabled).apply();
     }
 
+    /** Omit the "Joey for Reddit" footer from shared post/comment screenshots. Default is true. */
+    public static boolean removeShareImageWatermark(Context context) {
+        Boolean cached = sRemoveShareImageWatermark;
+        if (cached != null) return cached;
+        Context target = context != null ? context : ModernUi.getContext();
+        if (target == null) return true;
+        boolean value = watchedPrefs(target).getBoolean(KEY_REMOVE_SHARE_WATERMARK, true);
+        sRemoveShareImageWatermark = value;
+        return value;
+    }
+
+    /** Bytecode hook entrypoint for ab.e.f(View, boolean). */
+    public static boolean removeShareImageWatermark(View view) {
+        return removeShareImageWatermark(view != null ? view.getContext() : null);
+    }
+
+    public static void saveRemoveShareImageWatermark(Context context, boolean enabled) {
+        sRemoveShareImageWatermark = enabled;
+        watchedPrefs(context).edit().putBoolean(KEY_REMOVE_SHARE_WATERMARK, enabled).apply();
+    }
+
     /** Megabytes, or -1 for no limit. Default is 50. */
     public static int mediaLimitMb(Context context) {
         return prefs(context).getInt(KEY_LIMIT, 50);
@@ -696,6 +719,7 @@ public final class MorpheSettings {
             sYoutubeFeedAutoplay = null;
             sImageDownloadThreads = null;
             sImageMetadataBadge = null;
+            sRemoveShareImageWatermark = null;
             return;
         }
         if (KEY_RESIZE.equals(key)) sResizeEnabled = null;
@@ -706,6 +730,7 @@ public final class MorpheSettings {
         else if (KEY_YT_FEED_AUTOPLAY.equals(key)) sYoutubeFeedAutoplay = null;
         else if (KEY_IMAGE_DOWNLOAD_THREADS.equals(key)) sImageDownloadThreads = null;
         else if (KEY_IMAGE_METADATA_BADGE.equals(key)) sImageMetadataBadge = null;
+        else if (KEY_REMOVE_SHARE_WATERMARK.equals(key)) sRemoveShareImageWatermark = null;
     }
 
     private static SharedPreferences watchedPrefs(Context context) {

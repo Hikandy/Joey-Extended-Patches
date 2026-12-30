@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.3](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.2...v2.2.3) (2026-12-30)
+
+### New Features & Visual Polish
+* **Remove Joey branding from share-as-image screenshots (`Media and tweaks`, `Modern UI`):**
+  * Omits the `"Joey for Reddit"` logo/text footer (and its extra padding) from all Share-as-Image screenshots — posts, comments, comment + ancestors, and long-back screen captures — by skipping `Lab/e;.b` and `Lab/e;.a` inside `Lab/e;.f(View, boolean)`.
+  * Preserves the solid theme card background fill (`eraseColor`) and skips the second full-size bitmap allocation, halving peak memory during screenshot export.
+  * Toggleable under *Morphe Settings → Media → Remove share-as-image branding* (default **ON**, works in both Modern UI and Classic Joey, automatically included in Morphe Backup).
+
+---
+
 ## [2.2.2](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.1...v2.2.2) (2026-12-30)
 
 ### New Features & Visual Polish

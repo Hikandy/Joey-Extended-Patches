@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-30T05:31:29",
-  "description": "## 2.2.2 — Joey Extended Patches\n\nAdds battery-efficient inline `👶` baby face emoji new-account badges directly in comments and profiles (on top of `v2.2.1` — no `v2.2.0` animations or extra battery patches).\n\n### What's New in 2.2.2\n* **Inline `👶` new-account badge (`Media and tweaks`, `Modern UI`):** Replaces the `NEW · Xd` pill with a crisp inline `👶` next to accounts under 30 days old (profile subtitle shows `👶 <age detail>`; RES user tags stay colored pills).\n* **Near-zero battery comment detection:** Uses Joey's built-in bulk OAuth `/api/user_data_by_account_ids` endpoint with a **monotonic top-2 `> 60d` `t2_` base36 ID cutoff** so established accounts are skipped locally with zero network calls. Only recent uncached commenters are queried in one non-blocking batched call per thread (screen-off guarded, 30-day cache for old accounts, 7-day cache for new accounts).\n* **Live comment header refresh:** Automatically inserts `👶` on visible comment headers as soon as a batch returns (recycler-safe, no duplicate emojis).\n* **Works under Modern UI alone:** Added `userBadgesHooksPatch` to `Modern UI`'s dependencies.",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.2/patches-2.2.2.mpp",
+  "created_at": "2026-12-30T05:48:32",
+  "description": "## 2.2.3 — Joey Extended Patches\n\nRemoves the \"Joey for Reddit\" branding footer from Share-as-Image screenshots.\n\n### What's New in 2.2.3\n* **Remove share-as-image branding (`Media and tweaks`, `Modern UI`):** Omits the Joey icon and \"Joey for Reddit\" footer (plus its extra bottom padding) on post, comment, comment + ancestors, and long-back screen screenshots by skipping `Lab/e;.b` and `Lab/e;.a` inside `Lab/e;.f(View, boolean)`.\n* **Preserves theme background & saves RAM:** Keeps the solid theme card background fill (`eraseColor`) and avoids allocating the second stitched bitmap.\n* **Toggleable setting:** Control under *Morphe Settings → Media → Remove share-as-image branding* (default **ON**, works in Modern UI and Classic Joey, automatically included in Morphe Backup).",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.3/patches-2.2.3.mpp",
   "signature_download_url": "",
-  "version": "2.2.2"
+  "version": "2.2.3"
 }
