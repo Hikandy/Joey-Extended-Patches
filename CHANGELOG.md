@@ -5,6 +5,15 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.17](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.16...v2.2.17) (2026-12-31)
+
+### Removed
+* **Removed Tap-to-Top & Tap-Again-to-Return patch (`TapToTopReturnPatch.kt`, `TapToTopReturn.java`):**
+  * Removed all toolbar, Go-to-top FAB, and bottom-tab reselect hooks from `Modern UI` and `Media and tweaks`.
+  * Removed the `Tap-to-top & return` toggle from Morphe Settings → Navigation & Comments (keeping `Collapse to root` and `Floating comment jump button`).
+
+---
+
 ## [2.2.16](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.15...v2.2.16) (2026-12-31)
 
 ### New Features

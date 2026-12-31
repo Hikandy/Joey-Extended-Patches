@@ -351,10 +351,6 @@ public final class MorpheSettingsActivity extends Activity {
             applyCardContainer(navCard, activity, density);
             navCard.setLayoutParams(cardLayoutParams(activity, density));
             navCard.addView(sectionTitle(activity, "Navigation & Comments"));
-            navCard.addView(toggleRow(activity, "Tap-to-top & return",
-                    "Tap the toolbar or Go-to-top button to jump to the top, and tap again to return to where you were",
-                    TapToTopReturn.isEnabled(activity),
-                    (btn, checked) -> TapToTopReturn.setEnabled(activity, checked)));
             navCard.addView(toggleRow(activity, "Collapse to root",
                     "Adds Collapse to root to the comment menu and long-press on the parent arrow",
                     CommentNavigation.isCollapseToRootEnabled(activity),

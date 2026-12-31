@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-31T04:03:22",
-  "description": "## 2.2.16 — Joey Extended Patches\n\nAdds **YouTube/Netflix-style fling physics, magnetic edge snapping, fling-to-dismiss, and edge stash/tuck** to the hovering Comment PiP mini-player.\n\n### New Features in 2.2.16\n* **120 Hz spring fling physics:** Uses Android's `VelocityTracker` + `Choreographer` + closed-form `SpringForce` damped oscillator (zero extra dependencies, interruptible mid-flight on grab).\n* **Magnetic left/right edge snapping:** Throws smoothly onto the projected edge inside safe bounds.\n* **Fling-to-dismiss:** Fast downward flick or dragging past the bottom edge fades and dismisses with a haptic tick.\n* **Edge stash/tuck:** Push or flick off the left/right edge to tuck the player aside with a subtle pull tab (`>`) / (`<`) while audio keeps playing — tap or drag inward to unstash.",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.16/patches-2.2.16.mpp",
+  "created_at": "2026-12-31T04:08:35",
+  "description": "## 2.2.17 — Joey Extended Patches\n\nRemoves the **Tap-to-Top & Tap-Again-to-Return** patch, restoring Joey's default toolbar, Go-to-top FAB, and bottom-tab reselect behavior.\n\n### Removed in 2.2.17\n* Removed `TapToTopReturnPatch.kt` and `TapToTopReturn.java` and detached them from **Modern UI** and **Media and tweaks**.\n* Removed the **Tap-to-top & return** toggle from Morphe Settings → Navigation & Comments (`Collapse to root` and `Floating comment jump button` remain).",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.17/patches-2.2.17.mpp",
   "signature_download_url": "",
-  "version": "2.2.16"
+  "version": "2.2.17"
 }
