@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "2.2.18",
+  "version": "2.2.19",
   "patches": [
     {
       "name": "Arctic Shift restore",
@@ -527,6 +527,32 @@
     {
       "name": "Splash Screen",
       "description": "Logo inspired by u/otheast. Change the logo, colours and animation, follow your theme, or turn the splash off, in Joey Settings - Morphe Settings.",
+      "default": true,
+      "category": null,
+      "compatiblePackages": [
+        {
+          "packageName": "o.o.joey",
+          "name": "Joey",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#FF6A00",
+          "signatures": null,
+          "targets": [
+            {
+              "version": "2.1.6.5",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": null
+            }
+          ]
+        }
+      ],
+      "options": []
+    },
+    {
+      "name": "Turbo post & comment loading",
+      "description": "Maximizes post and comment loading speed (prioritizing latency over battery/RAM): 8-thread parallel loader pool, HTTP/2 + larger OkHttp3 connection pools + cached IPv4-first DNS with TLS pre-warming, removes JRAW pacing sleeps when quota is healthy, eliminates the 250 ms comment start delay, paginates 18 posts ahead, fast-starts ExoPlayer (250 ms playback buffer), and adds a bounded RAM LRU cache with in-flight coalescing and rate-limit-budgeted predictive next-page & comment prefetching. Toggleable in Morphe Settings - Performance.",
       "default": true,
       "category": null,
       "compatiblePackages": [

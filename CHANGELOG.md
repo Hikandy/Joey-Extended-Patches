@@ -5,6 +5,17 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.19](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.18...v2.2.19) (2026-12-31)
+
+### New Features
+* **Turbo post & comment loading (`TurboLoadingPatch.kt`, `TurboLoader.java` — toggle in Morphe Settings → Performance):**
+  * **8-thread parallel loader executor (`Lx8/j;.o`):** Replaces Joey's single-thread feed/comment loader with an 8-core / 12-max high-priority daemon pool while keeping `e9.c.p` single-threaded for safe OAuth token refreshes.
+  * **HTTP/2 + larger OkHttp3 pools + cached IPv4-first DNS:** Upgrades JRAW (`net.dean.jraw.http.j`), shared media (`zd.r1`), and preload (`MyApplication.v`) OkHttp3 clients from HTTP/1.1/SPDY_3 to HTTP/2 + HTTP/1.1 with 24/20 idle sockets (10 min keep-alive), 128/32 dispatcher concurrency, 10-minute IPv4-first DNS caching, startup DNS pre-resolution, and TLS pre-warming (`HEAD https://oauth.reddit.com/robots.txt`).
+  * **Zero pacing sleeps & faster startup:** Bypasses JRAW's Guava `RateLimiter` sleeps when Reddit quota is healthy (still backing off at `<= 15` remaining and on `429`), removes Joey's hardcoded `250 ms` comment start delay, triggers feed pagination 18 posts ahead (up from 6), lifts the `"pcg"` preloader thread priority (`1` → `6`), and lowers ExoPlayer `bufferForPlaybackMs` to `250 ms`.
+  * **RAM LRU response cache, in-flight coalescing & rate-limit-budgeted prefetch:** Caches comment threads (`120 s` TTL) and next-page feed listings (`90 s` TTL) in a bounded 48-entry / 8 MB RAM LRU (stripping `x-ratelimit-*` headers on hits to keep `ApiUsage` accurate), coalesces concurrent identical requests, invalidates on pull-to-refresh/mutations/account switches/`onTrimMemory`, and speculatively prefetches next feed pages and top upcoming post comments (capped at 12 prefetches / 30 s and paused when remaining `<= 40`).
+
+---
+
 ## [2.2.18](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.17...v2.2.18) (2026-12-31)
 
 ### Performance & Media

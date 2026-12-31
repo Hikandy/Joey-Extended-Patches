@@ -53,6 +53,7 @@ public final class MemoryLeakGuardTest {
             EXT_PKG + ".ProblemReport#sApp",
             EXT_PKG + ".SmoothScrolling#sAppContext",
             EXT_PKG + ".SponsorBlock#sAppContext",
+            EXT_PKG + ".TurboLoader#sAppContext",
             EXT_PKG + ".UserBadges#sAppContext",
             // Stateless small icon drawables / decoded byte-array asset bitmaps (not bound to any Activity/View)
             EXT_PKG + ".CommentMedia$MediaSpan#sVideoBadgeIcon",
@@ -136,6 +137,7 @@ public final class MemoryLeakGuardTest {
         runGcTestVideoPip();
         runGcTestPredictiveBack();
         runGcTestCommentMediaPrefetch();
+        runGcTestTurboLoader();
 
         System.out.println("\nMemoryLeakGuardTest: passed=" + sPassed + " failed=" + sFailed);
         if (sFailed > 0) {
@@ -579,6 +581,45 @@ public final class MemoryLeakGuardTest {
             if (r.get() != null) return false;
         }
         return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void runGcTestTurboLoader() throws Exception {
+        Class<?> cls = Class.forName(EXT_PKG + ".TurboLoader");
+        Class<?> stateCls = Class.forName(EXT_PKG + ".TurboLoader$ScrollState");
+        WeakHashMap<Object, Object> map =
+                (WeakHashMap<Object, Object>) staticField(cls, "SCROLL_STATES").get(null);
+
+        Object fakeListener = new Object();
+        Object fakeRv = allocate("android.view.View");
+        Object fakeData = new Object();
+        Constructor<?> ctor = stateCls.getDeclaredConstructor(Object.class);
+        ctor.setAccessible(true);
+        Object state = ctor.newInstance(fakeListener);
+        setField(state, "rvRef", new WeakReference<>(fakeRv));
+        setField(state, "dataSourceRef", new WeakReference<>(fakeData));
+        synchronized (map) {
+            map.put(fakeListener, state);
+        }
+        WeakReference<Object> listenerRef = new WeakReference<>(fakeListener);
+        WeakReference<Object> rvRef = new WeakReference<>(fakeRv);
+        WeakReference<Object> dataRef = new WeakReference<>(fakeData);
+        WeakReference<Object> stateRef = new WeakReference<>(state);
+        fakeListener = null;
+        fakeRv = null;
+        fakeData = null;
+        state = null;
+
+        boolean ok = awaitGc(listenerRef, rvRef, dataRef);
+        synchronized (map) {
+            ok = ok && map.isEmpty();
+        }
+        ok = ok && awaitGc(stateRef);
+        if (ok) pass("GC: TurboLoader.SCROLL_STATES collects listener, RecyclerView, dataSource & ScrollState");
+        else fail("GC: TurboLoader.SCROLL_STATES",
+                "listener=" + listenerRef.get() + " rv=" + rvRef.get()
+                        + " data=" + dataRef.get() + " state=" + stateRef.get()
+                        + " size=" + map.size());
     }
 
     private static List<Class<?>> loadExtensionClasses(Path classesDir) throws Exception {

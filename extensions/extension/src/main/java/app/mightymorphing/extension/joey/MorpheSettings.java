@@ -64,6 +64,7 @@ public final class MorpheSettings {
     private static boolean mediaEnhancementControls;
     private static boolean linkPreviewControls;
     private static boolean youtubePlayerControls;
+    private static boolean turboLoadingControls;
 
     private static volatile Boolean sResizeEnabled;
     private static volatile Boolean sInvisibleHand;
@@ -206,6 +207,14 @@ public final class MorpheSettings {
         return youtubePlayerControls;
     }
 
+    public static void enableTurboLoading() {
+        turboLoadingControls = true;
+    }
+
+    public static boolean turboLoadingControls() {
+        return turboLoadingControls;
+    }
+
     public static void attach(Activity activity) {
         if (modernUiControls && ModernUi.isModernUiEnabled(activity)) {
             try {
@@ -229,7 +238,7 @@ public final class MorpheSettings {
 
         if (!mediaControls && !backupControls && !showHideControls && !modernUiControls
                 && !undeleteControls && !rateLimitControls && !linkPreviewControls
-                && !youtubePlayerControls && !apiUsageControls) return;
+                && !youtubePlayerControls && !apiUsageControls && !turboLoadingControls) return;
         try {
             int id = activity.getResources().getIdentifier(
                     "setting_item_comments_clickable", "id", activity.getPackageName());

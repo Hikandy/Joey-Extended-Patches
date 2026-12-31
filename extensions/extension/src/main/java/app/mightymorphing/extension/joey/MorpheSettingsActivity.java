@@ -360,19 +360,38 @@ public final class MorpheSettingsActivity extends Activity {
                     CommentNavigation.isJumpButtonEnabled(activity),
                     (btn, checked) -> CommentNavigation.setJumpButtonEnabled(activity, checked)));
             column.addView(navCard);
-
+        }
+        if (MorpheSettings.mediaEnhancementControls() || MorpheSettings.turboLoadingControls()) {
             LinearLayout perfCard = new LinearLayout(activity);
             perfCard.setOrientation(LinearLayout.VERTICAL);
             applyCardContainer(perfCard, activity, density);
             perfCard.setLayoutParams(cardLayoutParams(activity, density));
             perfCard.addView(sectionTitle(activity, "Performance"));
-            perfCard.addView(toggleRow(activity, "Smooth scrolling",
-                    "RAM image cache, ahead-of-scroll preloading, 120 Hz refresh hint, deferred video autoplay, and larger RecyclerView pools (may use more RAM/battery)",
-                    SmoothScrolling.isEnabled(activity),
-                    (btn, checked) -> {
-                        SmoothScrolling.setEnabled(activity, checked);
-                        SmoothScrolling.applyHighRefreshRate(activity);
-                    }));
+            if (MorpheSettings.turboLoadingControls()) {
+                boolean turboOn = TurboLoader.isEnabled(activity);
+                View prefetchRow = toggleRow(activity, "Predictive post & comment prefetch",
+                        "Prefetches next feed page and upcoming post comments ahead of tap (rate-limit budgeted)",
+                        TurboLoader.isPrefetchEnabled(activity),
+                        (btn, checked) -> TurboLoader.setPrefetchEnabled(activity, checked));
+                setRowEnabled(prefetchRow, turboOn);
+                perfCard.addView(toggleRow(activity, "Turbo post & comment loading",
+                        "8-thread loader pool, HTTP/2 + cached DNS, no pacing sleeps, 0 ms comment start delay, RAM response cache, and fast ExoPlayer start (higher battery/RAM use)",
+                        turboOn,
+                        (btn, checked) -> {
+                            TurboLoader.setEnabled(activity, checked);
+                            setRowEnabled(prefetchRow, checked);
+                        }));
+                perfCard.addView(prefetchRow);
+            }
+            if (MorpheSettings.mediaEnhancementControls()) {
+                perfCard.addView(toggleRow(activity, "Smooth scrolling",
+                        "RAM image cache, ahead-of-scroll preloading, 120 Hz refresh hint, deferred video autoplay, and larger RecyclerView pools (may use more RAM/battery)",
+                        SmoothScrolling.isEnabled(activity),
+                        (btn, checked) -> {
+                            SmoothScrolling.setEnabled(activity, checked);
+                            SmoothScrolling.applyHighRefreshRate(activity);
+                        }));
+            }
             column.addView(perfCard);
         }
         if (MorpheSettings.modernUiControls()) {
