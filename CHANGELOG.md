@@ -5,6 +5,17 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.16](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.15...v2.2.16) (2026-12-31)
+
+### New Features
+* **YouTube/Netflix-style fling physics, dismiss & edge stash for Comment PiP (`CommentVideoPip`):**
+  * **120 Hz velocity-preserving spring physics (`Choreographer` + `VelocityTracker` + closed-form `SpringAxis`):** Tracks release velocity in raw screen coordinates, projects momentum, and settles smoothly with natural spring feel (interruptible mid-flight on grab).
+  * **Magnetic left/right edge snapping:** Throwing or releasing the mini-player snaps it cleanly against the projected left or right edge inside safe viewport bounds.
+  * **Fling-to-dismiss:** Flicking down rapidly or dragging past the bottom edge fades out the mini-player smoothly with a light haptic tick and closes it.
+  * **Edge stash/tuck:** Dragging or flicking the mini-player off the left or right edge tucks it aside while keeping audio playing, showing a subtle pull tab (`StashHandleView`) with an inward chevron — tap or pull inward to pop it back onto screen. Stashed positions are never persisted so reopening PiP always starts on-screen.
+
+---
+
 ## [2.2.15](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.14...v2.2.15) (2026-12-31)
 
 ### Performance & Media

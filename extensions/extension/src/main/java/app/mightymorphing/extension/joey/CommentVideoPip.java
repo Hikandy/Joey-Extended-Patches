@@ -18,11 +18,13 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.TextureView;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -61,6 +63,22 @@ public final class CommentVideoPip {
     static final int CORNER_TOP_RIGHT = 2;
     static final int CORNER_BOTTOM_LEFT = 3;
     static final int CORNER_BOTTOM_RIGHT = 4;
+
+    static final int STASH_NONE = 0;
+    static final int STASH_LEFT = 1;
+    static final int STASH_RIGHT = 2;
+
+    static final int FLING_ACTION_SNAP = 0;
+    static final int FLING_ACTION_STASH_LEFT = 1;
+    static final int FLING_ACTION_STASH_RIGHT = 2;
+    static final int FLING_ACTION_DISMISS = 3;
+
+    static final float FLING_FRICTION = 4.2f;
+    static final float STASH_PEEK_DP = 36f;
+    static final float SPRING_SNAP_STIFFNESS = 480f;
+    static final float SPRING_SNAP_DAMPING = 0.78f;
+    static final float SPRING_GLIDE_STIFFNESS = 420f;
+    static final float SPRING_GLIDE_DAMPING = 1.0f;
 
     private static final int TAG_FLOATING_CARD = 0x4d4f0111;
     private static final long CONTROLS_HIDE_DELAY_MS = 2500L;
@@ -120,28 +138,41 @@ public final class CommentVideoPip {
         boolean controlsVisible;
         boolean pendingSwap;
         boolean activityPaused;
+        int stashedSide;
 
         WeakReference<PipCardLayout> cardRef = new WeakReference<>(null);
         WeakReference<GradientDrawable> cardBorderRef = new WeakReference<>(null);
         WeakReference<CornerGripView> cornerGripRef = new WeakReference<>(null);
+        WeakReference<StashHandleView> stashHandleRef = new WeakReference<>(null);
         WeakReference<TextureView> miniTextureRef = new WeakReference<>(null);
         WeakReference<View> controlsOverlayRef = new WeakReference<>(null);
         WeakReference<ImageView> playBtnRef = new WeakReference<>(null);
         WeakReference<ImageView> muteBtnRef = new WeakReference<>(null);
+        PipPhysicsAnimator physicsAnimator;
         Runnable hideControlsRunnable;
 
         PipCardLayout card() { return cardRef.get(); }
         GradientDrawable cardBorder() { return cardBorderRef.get(); }
         CornerGripView cornerGrip() { return cornerGripRef.get(); }
+        StashHandleView stashHandle() { return stashHandleRef.get(); }
         TextureView miniTexture() { return miniTextureRef.get(); }
         View controlsOverlay() { return controlsOverlayRef.get(); }
         ImageView playBtn() { return playBtnRef.get(); }
         ImageView muteBtn() { return muteBtnRef.get(); }
 
+        void cancelPhysics() {
+            PipPhysicsAnimator a = physicsAnimator;
+            physicsAnimator = null;
+            if (a != null) a.cancel();
+        }
+
         void clearUiRefs() {
+            cancelPhysics();
+            stashedSide = STASH_NONE;
             cardRef = new WeakReference<>(null);
             cardBorderRef = new WeakReference<>(null);
             cornerGripRef = new WeakReference<>(null);
+            stashHandleRef = new WeakReference<>(null);
             miniTextureRef = new WeakReference<>(null);
             controlsOverlayRef = new WeakReference<>(null);
             playBtnRef = new WeakReference<>(null);
@@ -359,6 +390,146 @@ public final class CommentVideoPip {
                 {0, 0, w, topH},
                 {0, h - botH, w, h}
         };
+    }
+
+    static final class SpringAxis {
+        final float startOffset;
+        final float startVel;
+        final float target;
+        final float stiffness;
+        final float dampingRatio;
+
+        SpringAxis(float startPos, float targetPos, float startVelPxPerSec, float stiffness, float dampingRatio) {
+            this.startOffset = startPos - targetPos;
+            this.startVel = Float.isFinite(startVelPxPerSec) ? startVelPxPerSec : 0f;
+            this.target = targetPos;
+            this.stiffness = Math.max(1f, stiffness);
+            this.dampingRatio = Math.max(0.05f, Math.min(1f, dampingRatio));
+        }
+
+        float positionAt(float dtSec) {
+            float t = Math.max(0f, dtSec);
+            double omega = Math.sqrt(stiffness);
+            double displacement;
+            if (dampingRatio >= 0.9999f) {
+                double b = startVel + omega * startOffset;
+                displacement = (startOffset + b * t) * Math.exp(-omega * t);
+            } else {
+                double decay = dampingRatio * omega;
+                double omegaD = omega * Math.sqrt(1.0 - dampingRatio * dampingRatio);
+                double b = (startVel + decay * startOffset) / omegaD;
+                displacement = Math.exp(-decay * t) * (startOffset * Math.cos(omegaD * t) + b * Math.sin(omegaD * t));
+            }
+            return target + (float) displacement;
+        }
+
+        float velocityAt(float dtSec) {
+            float t = Math.max(0f, dtSec);
+            double omega = Math.sqrt(stiffness);
+            double vel;
+            if (dampingRatio >= 0.9999f) {
+                double b = startVel + omega * startOffset;
+                vel = (b - omega * (startOffset + b * t)) * Math.exp(-omega * t);
+            } else {
+                double decay = dampingRatio * omega;
+                double omegaD = omega * Math.sqrt(1.0 - dampingRatio * dampingRatio);
+                double a = startOffset;
+                double b = (startVel + decay * a) / omegaD;
+                double env = Math.exp(-decay * t);
+                double cos = Math.cos(omegaD * t);
+                double sin = Math.sin(omegaD * t);
+                vel = env * ((b * omegaD - a * decay) * cos - (a * omegaD + b * decay) * sin);
+            }
+            return (float) vel;
+        }
+
+        boolean isSettledAt(float dtSec) {
+            if (dtSec >= 1.2f) return true;
+            return Math.abs(positionAt(dtSec) - target) < 0.5f && Math.abs(velocityAt(dtSec)) < 10f;
+        }
+    }
+
+    static final class FlingOutcome {
+        final int action;
+        final float targetX;
+        final float targetY;
+
+        FlingOutcome(int action, float targetX, float targetY) {
+            this.action = action;
+            this.targetX = targetX;
+            this.targetY = targetY;
+        }
+    }
+
+    static FlingOutcome resolveFlingOutcome(float x, float y, int cardW, int cardH, float vx, float vy,
+                                            int boundsLeft, int boundsTop, int boundsRight, int boundsBottom,
+                                            int rootW, int rootH, float density, int wasStashed) {
+        float d = density > 0f ? density : 1f;
+        float peekPx = Math.min(cardW * 0.45f, STASH_PEEK_DP * d);
+        float minX = boundsLeft;
+        float maxX = Math.max(minX, boundsRight - cardW);
+        float minY = boundsTop;
+        float maxY = Math.max(minY, boundsBottom - cardH);
+
+        float projX = x + vx / FLING_FRICTION;
+        float projY = y + vy / FLING_FRICTION;
+        float clampedY = clamp(projY, minY, maxY);
+
+        float stashLeftX = -cardW + peekPx;
+        float stashRightX = rootW - peekPx;
+
+        // Case A: Started stashed — pull inward or flick inward to unstash, otherwise stay tucked.
+        if (wasStashed == STASH_LEFT) {
+            boolean unstash = x >= boundsLeft - cardW * 0.35f || vx > 600f * d;
+            if (!unstash) {
+                return new FlingOutcome(FLING_ACTION_STASH_LEFT, stashLeftX, clampedY);
+            }
+        } else if (wasStashed == STASH_RIGHT) {
+            boolean unstash = (x + cardW) <= boundsRight + cardW * 0.35f || vx < -600f * d;
+            if (!unstash) {
+                return new FlingOutcome(FLING_ACTION_STASH_RIGHT, stashRightX, clampedY);
+            }
+        }
+
+        // Case B: Fling-to-dismiss downward (fast downward flick or dragged past bottom edge).
+        boolean fastDownFlick = vy > 1400f * d
+                && vy > Math.abs(vx) * 1.15f
+                && (projY + cardH > boundsBottom - cardH * 0.35f
+                    || (y + cardH * 0.5f) > (boundsTop + boundsBottom) * 0.5f);
+        boolean draggedPastBottom = (y + cardH) > (boundsBottom + cardH * 0.30f) && vy >= -300f * d;
+        if (fastDownFlick || draggedPastBottom) {
+            return new FlingOutcome(
+                    FLING_ACTION_DISMISS,
+                    clamp(x + vx * 0.12f, stashLeftX, stashRightX),
+                    rootH + cardH * 0.25f);
+        }
+
+        // Case C: Edge stash / tuck left or right (only when not just unstashing inward).
+        if (wasStashed == STASH_NONE) {
+            boolean stashLeft = (x < boundsLeft - cardW * 0.28f && vx <= 400f * d)
+                    || (vx < -1400f * d && Math.abs(vx) > Math.abs(vy) * 1.2f
+                        && projX < boundsLeft - cardW * 0.45f);
+            if (stashLeft) {
+                return new FlingOutcome(FLING_ACTION_STASH_LEFT, stashLeftX, clampedY);
+            }
+            boolean stashRight = ((x + cardW) > boundsRight + cardW * 0.28f && vx >= -400f * d)
+                    || (vx > 1400f * d && Math.abs(vx) > Math.abs(vy) * 1.2f
+                        && (projX + cardW) > boundsRight + cardW * 0.45f);
+            if (stashRight) {
+                return new FlingOutcome(FLING_ACTION_STASH_RIGHT, stashRightX, clampedY);
+            }
+        }
+
+        // Case D: Magnetic left/right edge snap using velocity-projected horizontal center.
+        float targetX = (projX + cardW * 0.5f) < (boundsLeft + boundsRight) * 0.5f ? minX : maxX;
+        return new FlingOutcome(FLING_ACTION_SNAP, targetX, clampedY);
+    }
+
+    static float computeDragAlpha(float y, int cardH, int boundsBottom) {
+        if (cardH <= 0 || y + cardH <= boundsBottom) return 1.0f;
+        float over = (y + cardH) - boundsBottom;
+        float frac = clamp(over / (cardH * 0.5f), 0f, 1f);
+        return clamp(1.0f - 0.45f * frac, 0.55f, 1.0f);
     }
 
     static boolean shouldAutoMinimize(boolean enabled, boolean isPlaying, boolean alreadyFloating,
@@ -961,15 +1132,19 @@ public final class CommentVideoPip {
         FrameLayout root = (FrameLayout) content;
 
         session.floating = true;
+        session.cancelPhysics();
+        session.stashedSide = STASH_NONE;
         lockRecyclable(holder, session, true);
 
         ensureCardUi(activity, root, session);
         resizeAndClampCard(activity, session);
         PipCardLayout card = session.card();
         if (card != null) {
+            card.setAlpha(1f);
             card.setVisibility(View.VISIBLE);
             card.bringToFront();
         }
+        updateStashUi(session);
         setControlsVisible(session, false);
         updateControlIcons(session);
 
@@ -1002,6 +1177,8 @@ public final class CommentVideoPip {
 
     private static void dockBackToHeader(Activity activity, Session session) {
         if (!session.floating) return;
+        session.cancelPhysics();
+        session.stashedSide = STASH_NONE;
         cancelHideControls(session);
         session.floating = false;
         session.pendingSwap = false;
@@ -1021,7 +1198,9 @@ public final class CommentVideoPip {
 
         PipCardLayout card = session.card();
         if (card != null) {
+            card.setAlpha(1f);
             card.setVisibility(View.GONE);
+            updateStashUi(session);
         }
 
         try {
@@ -1044,6 +1223,8 @@ public final class CommentVideoPip {
     }
 
     private static void dismissFloating(Activity activity, Session session, boolean releasePlayer) {
+        session.cancelPhysics();
+        session.stashedSide = STASH_NONE;
         cancelHideControls(session);
         boolean wasFloating = session.floating;
         session.floating = false;
@@ -1063,7 +1244,9 @@ public final class CommentVideoPip {
 
         PipCardLayout card = session.card();
         if (card != null) {
+            card.setAlpha(1f);
             card.setVisibility(View.GONE);
+            updateStashUi(session);
         }
 
         if (releasePlayer && wasFloating && exoHelper != null) {
@@ -1274,8 +1457,21 @@ public final class CommentVideoPip {
         card.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Unified touch handler: corner-drag resize, 2-finger pinch resize, body drag-to-move, tap toggle controls
-        final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        // Edge stash / tuck pull handle shown on the exposed strip when tucked off-screen
+        StashHandleView stashHandle = new StashHandleView(activity, density);
+        stashHandle.setClickable(false);
+        stashHandle.setFocusable(false);
+        stashHandle.setVisibility(View.GONE);
+        int handleW = Math.round(STASH_PEEK_DP * density);
+        card.addView(stashHandle, new FrameLayout.LayoutParams(
+                handleW, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
+        session.stashHandleRef = new WeakReference<>(stashHandle);
+
+        // Unified touch handler: fling physics, edge snap, fling-to-dismiss, edge stash/tuck,
+        // corner-drag resize, 2-finger pinch resize, tap toggle controls / unstash.
+        final ViewConfiguration vc = ViewConfiguration.get(activity);
+        final int touchSlop = vc.getScaledTouchSlop();
+        final int maxFlingVelocity = vc.getScaledMaximumFlingVelocity();
         final float cornerHitPx = 28f * density;
         final int minResizeW = Math.round(116f * density);
         final int minResizeH = Math.round(76f * density);
@@ -1293,7 +1489,8 @@ public final class CommentVideoPip {
                     public boolean onScaleBegin(ScaleGestureDetector detector) {
                         PipCardLayout c = cardRef.get();
                         Session s = sessionRef.get();
-                        if (c == null || s == null) return false;
+                        if (c == null || s == null || s.stashedSide != STASH_NONE) return false;
+                        s.cancelPhysics();
                         gesturePinching[0] = true;
                         gestureResized[0] = true;
                         pinchStartRect[0] = c.getX();
@@ -1359,8 +1556,25 @@ public final class CommentVideoPip {
             float startX, startY;
             int startW, startH;
             int activeCorner;
+            int wasStashed;
             boolean dragging;
             boolean resizing;
+            VelocityTracker velocityTracker;
+
+            private void addRawVelocity(MotionEvent ev) {
+                if (velocityTracker == null) velocityTracker = VelocityTracker.obtain();
+                MotionEvent copy = MotionEvent.obtain(ev);
+                copy.setLocation(ev.getRawX(), ev.getRawY());
+                velocityTracker.addMovement(copy);
+                copy.recycle();
+            }
+
+            private void recycleVelocity() {
+                if (velocityTracker != null) {
+                    velocityTracker.recycle();
+                    velocityTracker = null;
+                }
+            }
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
@@ -1368,10 +1582,14 @@ public final class CommentVideoPip {
                 FrameLayout r = rootRef.get();
                 PipCardLayout c = cardRef.get();
                 Session s = sessionRef.get();
-                if (act == null || r == null || c == null || s == null) return false;
+                if (act == null || r == null || c == null || s == null) {
+                    recycleVelocity();
+                    return false;
+                }
                 scaleDetector.onTouchEvent(ev);
                 int action = ev.getActionMasked();
                 if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                    recycleVelocity();
                     dragging = false;
                     resizing = false;
                     activeCorner = CORNER_NONE;
@@ -1379,6 +1597,7 @@ public final class CommentVideoPip {
                 }
                 if (gesturePinching[0]) {
                     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        recycleVelocity();
                         gesturePinching[0] = false;
                         gestureResized[0] = false;
                         GradientDrawable cb = s.cardBorder();
@@ -1393,18 +1612,25 @@ public final class CommentVideoPip {
                 }
                 switch (action) {
                     case MotionEvent.ACTION_DOWN:
+                        s.cancelPhysics();
+                        recycleVelocity();
+                        addRawVelocity(ev);
                         downRawX = ev.getRawX();
                         downRawY = ev.getRawY();
                         startX = v.getX();
                         startY = v.getY();
                         startW = v.getWidth();
                         startH = v.getHeight();
-                        activeCorner = detectResizeCorner(ev.getX(), ev.getY(), startW, startH, cornerHitPx);
+                        wasStashed = s.stashedSide;
+                        activeCorner = wasStashed != STASH_NONE
+                                ? CORNER_NONE
+                                : detectResizeCorner(ev.getX(), ev.getY(), startW, startH, cornerHitPx);
                         dragging = false;
                         resizing = false;
                         gestureResized[0] = false;
                         return true;
                     case MotionEvent.ACTION_MOVE: {
+                        addRawVelocity(ev);
                         float dx = ev.getRawX() - downRawX;
                         float dy = ev.getRawY() - downRawY;
                         boolean pastSlop = (dx * dx + dy * dy) > touchSlop * touchSlop;
@@ -1420,6 +1646,7 @@ public final class CommentVideoPip {
                                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                             } else {
                                 dragging = true;
+                                if (s.controlsVisible) setControlsVisible(s, false);
                             }
                         }
                         if (resizing) {
@@ -1436,16 +1663,25 @@ public final class CommentVideoPip {
                             applyCardGeometry(v, res[0], res[1], res[2], res[3]);
                         } else if (dragging) {
                             int[] bounds = safeBounds(act, r);
-                            float maxX = Math.max(bounds[0], bounds[2] - v.getWidth());
-                            float maxY = Math.max(bounds[1], bounds[3] - v.getHeight());
-                            v.setX(clamp(startX + dx, bounds[0], maxX));
-                            v.setY(clamp(startY + dy, bounds[1], maxY));
+                            int rootW = r.getWidth() > 0 ? r.getWidth() : act.getResources().getDisplayMetrics().widthPixels;
+                            int w = v.getWidth();
+                            int h = v.getHeight();
+                            float peekPx = Math.min(w * 0.45f, STASH_PEEK_DP * density);
+                            float stashLeftX = -w + peekPx;
+                            float stashRightX = rootW - peekPx;
+                            float maxY = Math.max(bounds[1], bounds[3] - h);
+                            float nx = clamp(startX + dx, stashLeftX, stashRightX);
+                            float ny = clamp(startY + dy, bounds[1], maxY + h * 0.55f);
+                            v.setX(nx);
+                            v.setY(ny);
+                            v.setAlpha(computeDragAlpha(ny, h, bounds[3]));
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         if (resizing) {
+                            recycleVelocity();
                             GradientDrawable cb = s.cardBorder();
                             if (cb != null) {
                                 cb.setStroke(borderIdleStroke, 0x44FFFFFF);
@@ -1455,15 +1691,42 @@ public final class CommentVideoPip {
                             updateCornerGrip(act, r, s);
                             c.updateSystemGestureExclusion();
                         } else if (dragging) {
-                            saveCardPosition(act, r, v);
-                            updateCornerGrip(act, r, s);
-                            c.updateSystemGestureExclusion();
-                        } else if (action == MotionEvent.ACTION_UP && !gestureResized[0]) {
-                            setControlsVisible(s, !s.controlsVisible);
+                            float vx = 0f;
+                            float vy = 0f;
+                            if (action == MotionEvent.ACTION_UP && velocityTracker != null) {
+                                addRawVelocity(ev);
+                                velocityTracker.computeCurrentVelocity(1000, maxFlingVelocity);
+                                vx = velocityTracker.getXVelocity();
+                                vy = velocityTracker.getYVelocity();
+                            }
+                            recycleVelocity();
+                            int[] bounds = safeBounds(act, r);
+                            int rootW = r.getWidth() > 0 ? r.getWidth() : act.getResources().getDisplayMetrics().widthPixels;
+                            int rootH = r.getHeight() > 0 ? r.getHeight() : act.getResources().getDisplayMetrics().heightPixels;
+                            FlingOutcome out = resolveFlingOutcome(
+                                    v.getX(), v.getY(), v.getWidth(), v.getHeight(),
+                                    vx, vy, bounds[0], bounds[1], bounds[2], bounds[3],
+                                    rootW, rootH, density, wasStashed);
+                            if (out.action == FLING_ACTION_DISMISS
+                                    || out.action == FLING_ACTION_STASH_LEFT
+                                    || out.action == FLING_ACTION_STASH_RIGHT) {
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            }
+                            startPhysics(act, r, c, s, out, vx, vy);
+                        } else {
+                            recycleVelocity();
+                            if (action == MotionEvent.ACTION_UP && !gestureResized[0]) {
+                                if (s.stashedSide != STASH_NONE) {
+                                    unstashCard(act, r, s);
+                                } else {
+                                    setControlsVisible(s, !s.controlsVisible);
+                                }
+                            }
                         }
                         resizing = false;
                         dragging = false;
                         activeCorner = CORNER_NONE;
+                        wasStashed = STASH_NONE;
                         return true;
                     default:
                         return false;
@@ -2109,6 +2372,232 @@ public final class CommentVideoPip {
             }
             canvas.drawPath(path, halo);
             canvas.drawPath(path, stroke);
+        }
+    }
+
+    // ---- 120 Hz spring physics & edge stash/tuck UI ----
+
+    private static void startPhysics(Activity activity, FrameLayout root, PipCardLayout card,
+                                     Session session, FlingOutcome out, float vx, float vy) {
+        session.cancelPhysics();
+        boolean snap = out.action == FLING_ACTION_SNAP;
+        float stiffness = snap ? SPRING_SNAP_STIFFNESS : SPRING_GLIDE_STIFFNESS;
+        float damping = snap ? SPRING_SNAP_DAMPING : SPRING_GLIDE_DAMPING;
+        SpringAxis xAxis = new SpringAxis(card.getX(), out.targetX, vx, stiffness, damping);
+        SpringAxis yAxis = new SpringAxis(card.getY(), out.targetY, vy, stiffness, damping);
+        PipPhysicsAnimator anim = new PipPhysicsAnimator(
+                activity, root, card, session, xAxis, yAxis, out.action, card.getAlpha());
+        session.physicsAnimator = anim;
+        anim.start();
+    }
+
+    private static void unstashCard(Activity activity, FrameLayout root, Session session) {
+        PipCardLayout card = session.card();
+        if (card == null) return;
+        int[] bounds = safeBounds(activity, root);
+        int w = card.getWidth();
+        int h = card.getHeight();
+        float maxX = Math.max(bounds[0], bounds[2] - w);
+        float maxY = Math.max(bounds[1], bounds[3] - h);
+        float targetX = session.stashedSide == STASH_RIGHT ? maxX : bounds[0];
+        float targetY = clamp(card.getY(), bounds[1], maxY);
+        card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        startPhysics(activity, root, card, session,
+                new FlingOutcome(FLING_ACTION_SNAP, targetX, targetY), 0f, 0f);
+    }
+
+    private static void updateStashUi(Session session) {
+        StashHandleView handle = session.stashHandle();
+        CornerGripView grip = session.cornerGrip();
+        int side = session.stashedSide;
+        if (side == STASH_NONE) {
+            if (handle != null) handle.setVisibility(View.GONE);
+            if (grip != null) grip.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (grip != null) grip.setVisibility(View.GONE);
+        if (session.controlsVisible) setControlsVisible(session, false);
+        if (handle != null) {
+            if (handle.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) handle.getLayoutParams();
+                int gravity = side == STASH_LEFT ? Gravity.END : Gravity.START;
+                if (lp.gravity != gravity) {
+                    lp.gravity = gravity;
+                    handle.setLayoutParams(lp);
+                }
+            }
+            handle.setSide(side);
+            handle.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private static final class PipPhysicsAnimator implements Choreographer.FrameCallback {
+        private final WeakReference<Activity> actRef;
+        private final WeakReference<FrameLayout> rootRef;
+        private final WeakReference<PipCardLayout> cardRef;
+        private final WeakReference<Session> sessionRef;
+        private final SpringAxis xAxis;
+        private final SpringAxis yAxis;
+        private final int outcomeAction;
+        private final float startAlpha;
+        private long startNanos;
+        private boolean running;
+        private boolean cancelled;
+
+        PipPhysicsAnimator(Activity activity, FrameLayout root, PipCardLayout card, Session session,
+                           SpringAxis xAxis, SpringAxis yAxis, int outcomeAction, float startAlpha) {
+            this.actRef = new WeakReference<>(activity);
+            this.rootRef = new WeakReference<>(root);
+            this.cardRef = new WeakReference<>(card);
+            this.sessionRef = new WeakReference<>(session);
+            this.xAxis = xAxis;
+            this.yAxis = yAxis;
+            this.outcomeAction = outcomeAction;
+            this.startAlpha = startAlpha;
+        }
+
+        void start() {
+            if (running || cancelled) return;
+            running = true;
+            startNanos = System.nanoTime();
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+
+        void cancel() {
+            cancelled = true;
+            if (running) {
+                running = false;
+                try {
+                    Choreographer.getInstance().removeFrameCallback(this);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (cancelled || !running) return;
+            Activity act = actRef.get();
+            FrameLayout root = rootRef.get();
+            PipCardLayout card = cardRef.get();
+            Session s = sessionRef.get();
+            if (act == null || root == null || card == null || s == null || !s.floating || act.isFinishing()) {
+                running = false;
+                if (s != null && s.physicsAnimator == this) s.physicsAnimator = null;
+                return;
+            }
+            float dtSec = Math.max(0f, (frameTimeNanos - startNanos) / 1_000_000_000f);
+            float nx = xAxis.positionAt(dtSec);
+            float ny = yAxis.positionAt(dtSec);
+            card.setX(nx);
+            card.setY(ny);
+
+            boolean done;
+            if (outcomeAction == FLING_ACTION_DISMISS) {
+                float fade = clamp(startAlpha * (1f - Math.min(1f, dtSec / 0.22f)), 0f, 1f);
+                card.setAlpha(fade);
+                int rootH = root.getHeight() > 0 ? root.getHeight() : act.getResources().getDisplayMetrics().heightPixels;
+                done = ny >= rootH || dtSec >= 0.26f || (xAxis.isSettledAt(dtSec) && yAxis.isSettledAt(dtSec));
+            } else {
+                if (card.getAlpha() < 1f) {
+                    card.setAlpha(Math.min(1f, startAlpha + (1f - startAlpha) * Math.min(1f, dtSec / 0.14f)));
+                }
+                done = xAxis.isSettledAt(dtSec) && yAxis.isSettledAt(dtSec);
+            }
+
+            if (!done) {
+                Choreographer.getInstance().postFrameCallback(this);
+                return;
+            }
+
+            running = false;
+            if (s.physicsAnimator == this) s.physicsAnimator = null;
+            card.setX(xAxis.target);
+            card.setY(yAxis.target);
+            card.setAlpha(1f);
+
+            if (outcomeAction == FLING_ACTION_DISMISS) {
+                s.dismissedForHolder = true;
+                s.stashedSide = STASH_NONE;
+                updateStashUi(s);
+                dismissFloating(act, s, true);
+            } else if (outcomeAction == FLING_ACTION_STASH_LEFT) {
+                s.stashedSide = STASH_LEFT;
+                updateStashUi(s);
+                card.updateSystemGestureExclusion();
+            } else if (outcomeAction == FLING_ACTION_STASH_RIGHT) {
+                s.stashedSide = STASH_RIGHT;
+                updateStashUi(s);
+                card.updateSystemGestureExclusion();
+            } else {
+                s.stashedSide = STASH_NONE;
+                updateStashUi(s);
+                saveCardPosition(act, root, card);
+                updateCornerGrip(act, root, s);
+                card.updateSystemGestureExclusion();
+            }
+        }
+    }
+
+    /** Translucent edge pill + inward chevron shown on the exposed strip of a stashed PiP card. */
+    private static final class StashHandleView extends View {
+        private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path chevron = new Path();
+        private final float density;
+        private int side = STASH_LEFT;
+
+        StashHandleView(Context context, float density) {
+            super(context);
+            this.density = density > 0f ? density : 1f;
+            pillPaint.setColor(0x99000000);
+            pillPaint.setStyle(Paint.Style.FILL);
+
+            haloPaint.setColor(0x66000000);
+            haloPaint.setStyle(Paint.Style.STROKE);
+            haloPaint.setStrokeCap(Paint.Cap.ROUND);
+            haloPaint.setStrokeJoin(Paint.Join.ROUND);
+            haloPaint.setStrokeWidth(4.0f * this.density);
+
+            chevronPaint.setColor(0xEEFFFFFF);
+            chevronPaint.setStyle(Paint.Style.STROKE);
+            chevronPaint.setStrokeCap(Paint.Cap.ROUND);
+            chevronPaint.setStrokeJoin(Paint.Join.ROUND);
+            chevronPaint.setStrokeWidth(2.4f * this.density);
+        }
+
+        void setSide(int side) {
+            if (this.side != side) {
+                this.side = side;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            canvas.drawRect(0, 0, w, h, pillPaint);
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float dx = 4.5f * density;
+            float dy = 8.0f * density;
+            chevron.reset();
+            if (side == STASH_LEFT) {
+                // Point right ('>') to pull back onto screen
+                chevron.moveTo(cx - dx, cy - dy);
+                chevron.lineTo(cx + dx, cy);
+                chevron.lineTo(cx - dx, cy + dy);
+            } else {
+                // Point left ('<') to pull back onto screen
+                chevron.moveTo(cx + dx, cy - dy);
+                chevron.lineTo(cx - dx, cy);
+                chevron.lineTo(cx + dx, cy + dy);
+            }
+            canvas.drawPath(chevron, haloPaint);
+            canvas.drawPath(chevron, chevronPaint);
         }
     }
 }
