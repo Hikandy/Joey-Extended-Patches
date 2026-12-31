@@ -418,7 +418,7 @@ internal val videoPipHooksPatch = bytecodePatch {
         )
         CommentPipActivityDestroyFingerprint.method.insertAt(
             0,
-            "invoke-static {p0}, $COMMENT_PIP->onActivityStopped(Landroid/app/Activity;)V",
+            "invoke-static {p0}, $COMMENT_PIP->onActivityDestroyed(Landroid/app/Activity;)V",
         )
 
         // CommentActivity$a;.onPageSelected(I) — dismiss floating PiP and stop offscreen page audio on swipe.

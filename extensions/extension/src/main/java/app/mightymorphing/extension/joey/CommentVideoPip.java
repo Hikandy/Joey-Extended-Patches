@@ -121,14 +121,33 @@ public final class CommentVideoPip {
         boolean pendingSwap;
         boolean activityPaused;
 
-        PipCardLayout card;
-        GradientDrawable cardBorder;
-        CornerGripView cornerGrip;
-        TextureView miniTexture;
-        View controlsOverlay;
-        ImageView playBtn;
-        ImageView muteBtn;
+        WeakReference<PipCardLayout> cardRef = new WeakReference<>(null);
+        WeakReference<GradientDrawable> cardBorderRef = new WeakReference<>(null);
+        WeakReference<CornerGripView> cornerGripRef = new WeakReference<>(null);
+        WeakReference<TextureView> miniTextureRef = new WeakReference<>(null);
+        WeakReference<View> controlsOverlayRef = new WeakReference<>(null);
+        WeakReference<ImageView> playBtnRef = new WeakReference<>(null);
+        WeakReference<ImageView> muteBtnRef = new WeakReference<>(null);
         Runnable hideControlsRunnable;
+
+        PipCardLayout card() { return cardRef.get(); }
+        GradientDrawable cardBorder() { return cardBorderRef.get(); }
+        CornerGripView cornerGrip() { return cornerGripRef.get(); }
+        TextureView miniTexture() { return miniTextureRef.get(); }
+        View controlsOverlay() { return controlsOverlayRef.get(); }
+        ImageView playBtn() { return playBtnRef.get(); }
+        ImageView muteBtn() { return muteBtnRef.get(); }
+
+        void clearUiRefs() {
+            cardRef = new WeakReference<>(null);
+            cardBorderRef = new WeakReference<>(null);
+            cornerGripRef = new WeakReference<>(null);
+            miniTextureRef = new WeakReference<>(null);
+            controlsOverlayRef = new WeakReference<>(null);
+            playBtnRef = new WeakReference<>(null);
+            muteBtnRef = new WeakReference<>(null);
+            hideControlsRunnable = null;
+        }
 
         void clearHolderIfDifferent(Object newHolder) {
             Object old = holderRef.get();
@@ -588,10 +607,14 @@ public final class CommentVideoPip {
             session.exoHelperRef = new WeakReference<>(exoHelper);
             session.videoWidth = w;
             session.videoHeight = h;
-            if (session.floating && session.card != null) {
+            if (session.floating && session.card() != null) {
+                final WeakReference<Activity> actRef = new WeakReference<>(activity);
+                final WeakReference<Session> sessRef = new WeakReference<>(session);
                 mainHandler().post(() -> {
-                    if (!activity.isFinishing() && session.floating) {
-                        resizeAndClampCard(activity, session);
+                    Activity a = actRef.get();
+                    Session s = sessRef.get();
+                    if (a != null && s != null && !a.isFinishing() && s.floating) {
+                        resizeAndClampCard(a, s);
                     }
                 });
             }
@@ -798,6 +821,42 @@ public final class CommentVideoPip {
         }
     }
 
+    public static void onActivityDestroyed(Activity activity) {
+        if (activity == null) return;
+        try {
+            if (sResumedActivity.get() == activity) {
+                sResumedActivity = new WeakReference<>(null);
+            }
+            Session session;
+            synchronized (SESSIONS) {
+                session = SESSIONS.remove(activity);
+            }
+            if (session != null) {
+                session.activityPaused = true;
+                try {
+                    dismissFloating(activity, session, true);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    PipCardLayout card = session.card();
+                    if (card != null && card.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) card.getParent()).removeView(card);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    session.clearUiRefs();
+                    session.fragmentRef = new WeakReference<>(null);
+                    session.rvRef = new WeakReference<>(null);
+                    session.holderRef = new WeakReference<>(null);
+                    session.exoHelperRef = new WeakReference<>(null);
+                    session.headerExoViewRef = new WeakReference<>(null);
+                }
+            }
+            VideoPip.releasePlayersOwnedBy(activity);
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ---- Scroll logic ----
 
     private static void onScrollTick(Activity activity, Session session, View rv) {
@@ -905,19 +964,24 @@ public final class CommentVideoPip {
 
         ensureCardUi(activity, root, session);
         resizeAndClampCard(activity, session);
-        session.card.setVisibility(View.VISIBLE);
-        session.card.bringToFront();
+        PipCardLayout card = session.card();
+        if (card != null) {
+            card.setVisibility(View.VISIBLE);
+            card.bringToFront();
+        }
         setControlsVisible(session, false);
         updateControlIcons(session);
 
         session.pendingSwap = true;
-        if (session.miniTexture.isAvailable()) {
+        TextureView miniTex = session.miniTexture();
+        if (miniTex != null && miniTex.isAvailable()) {
             attachPlayerToMiniTexture(session, player, headerExoView);
         }
     }
 
     private static void attachPlayerToMiniTexture(Session session, Object player, View headerExoView) {
-        if (!session.floating || !session.pendingSwap || session.miniTexture == null) return;
+        TextureView miniTex = session.miniTexture();
+        if (!session.floating || !session.pendingSwap || miniTex == null) return;
         session.pendingSwap = false;
         try {
             if (headerExoView != null) {
@@ -927,7 +991,7 @@ public final class CommentVideoPip {
                 }
                 setViewPlayer(headerExoView, null);
             }
-            setPlayerTextureView(player, session.miniTexture);
+            setPlayerTextureView(player, miniTex);
             if (session.isPlaying) {
                 VideoPip.setPlayerPlayWhenReady(player, true);
             }
@@ -945,16 +1009,18 @@ public final class CommentVideoPip {
         View headerExoView = session.headerExoViewRef.get();
         Object holder = session.holderRef.get();
         Object player = VideoPip.readExoPlayer(exoHelper);
+        TextureView miniTex = session.miniTexture();
 
         try {
-            if (player != null && session.miniTexture != null) {
-                clearPlayerTextureView(player, session.miniTexture);
+            if (player != null && miniTex != null) {
+                clearPlayerTextureView(player, miniTex);
             }
         } catch (Throwable ignored) {
         }
 
-        if (session.card != null) {
-            session.card.setVisibility(View.GONE);
+        PipCardLayout card = session.card();
+        if (card != null) {
+            card.setVisibility(View.GONE);
         }
 
         try {
@@ -986,15 +1052,17 @@ public final class CommentVideoPip {
         Object holder = session.holderRef.get();
         Object player = VideoPip.readExoPlayer(exoHelper);
 
-        if (wasFloating && player != null && session.miniTexture != null) {
+        TextureView miniTex = session.miniTexture();
+        if (wasFloating && player != null && miniTex != null) {
             try {
-                clearPlayerTextureView(player, session.miniTexture);
+                clearPlayerTextureView(player, miniTex);
             } catch (Throwable ignored) {
             }
         }
 
-        if (session.card != null) {
-            session.card.setVisibility(View.GONE);
+        PipCardLayout card = session.card();
+        if (card != null) {
+            card.setVisibility(View.GONE);
         }
 
         if (releasePlayer && wasFloating && exoHelper != null) {
@@ -1030,12 +1098,18 @@ public final class CommentVideoPip {
     // ---- Floating card UI ----
 
     private static void ensureCardUi(Activity activity, FrameLayout root, Session session) {
-        if (session.card != null && session.card.getParent() == root) return;
+        PipCardLayout existingCard = session.card();
+        if (existingCard != null && existingCard.getParent() == root) return;
 
         float density = activity.getResources().getDisplayMetrics().density;
         float cornerPx = 12f * density;
 
+        final WeakReference<Activity> actRef = new WeakReference<>(activity);
+        final WeakReference<FrameLayout> rootRef = new WeakReference<>(root);
+        final WeakReference<Session> sessionRef = new WeakReference<>(session);
+
         PipCardLayout card = new PipCardLayout(activity, density);
+        final WeakReference<PipCardLayout> cardRef = new WeakReference<>(card);
         card.setTag(TAG_FLOATING_CARD);
         card.setBackgroundColor(Color.BLACK);
         card.setClipToOutline(true);
@@ -1053,16 +1127,19 @@ public final class CommentVideoPip {
         border.setCornerRadius(cornerPx);
         border.setStroke(Math.max(1, Math.round(1f * density)), 0x44FFFFFF);
         card.setForeground(border);
-        session.cardBorder = border;
+        session.cardBorderRef = new WeakReference<>(border);
 
         TextureView tex = new TextureView(activity);
+        final WeakReference<TextureView> texRef = new WeakReference<>(tex);
         tex.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                Object exoHelper = session.exoHelperRef.get();
+                Session s = sessionRef.get();
+                if (s == null) return;
+                Object exoHelper = s.exoHelperRef.get();
                 Object player = VideoPip.readExoPlayer(exoHelper);
                 if (player != null) {
-                    attachPlayerToMiniTexture(session, player, session.headerExoViewRef.get());
+                    attachPlayerToMiniTexture(s, player, s.headerExoViewRef.get());
                 }
             }
 
@@ -1072,10 +1149,13 @@ public final class CommentVideoPip {
 
             @Override
             public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                Object exoHelper = session.exoHelperRef.get();
+                Session s = sessionRef.get();
+                TextureView tv = texRef.get();
+                if (s == null || tv == null) return true;
+                Object exoHelper = s.exoHelperRef.get();
                 Object player = VideoPip.readExoPlayer(exoHelper);
                 if (player != null) {
-                    clearPlayerTextureView(player, tex);
+                    clearPlayerTextureView(player, tv);
                 }
                 return true;
             }
@@ -1093,7 +1173,7 @@ public final class CommentVideoPip {
         grip.setFocusable(false);
         int gripSize = Math.round(24f * density);
         card.addView(grip, new FrameLayout.LayoutParams(gripSize, gripSize, Gravity.BOTTOM | Gravity.START));
-        session.cornerGrip = grip;
+        session.cornerGripRef = new WeakReference<>(grip);
 
         // Interactive overlay (hidden initially, toggled by single tap)
         FrameLayout overlay = new FrameLayout(activity);
@@ -1107,8 +1187,11 @@ public final class CommentVideoPip {
         // Top-left Expand / return to post
         ImageView expandBtn = makeOverlayButton(activity, new ExpandIconDrawable(), "Back to post", pad);
         expandBtn.setOnClickListener(v -> {
-            View rv = session.rvRef.get();
-            View hv = session.headerExoViewRef.get();
+            Activity act = actRef.get();
+            Session s = sessionRef.get();
+            if (act == null || s == null) return;
+            View rv = s.rvRef.get();
+            View hv = s.headerExoViewRef.get();
             boolean attached = hv != null && hv.isAttachedToWindow();
             if (rv != null) {
                 try {
@@ -1116,13 +1199,17 @@ public final class CommentVideoPip {
                         rv.getClass().getMethod("smoothScrollToPosition", int.class).invoke(rv, 0);
                     } else {
                         rv.getClass().getMethod("scrollToPosition", int.class).invoke(rv, 0);
-                        rv.post(() -> dockBackToHeader(activity, session));
+                        rv.post(() -> {
+                            Activity a = actRef.get();
+                            Session ss = sessionRef.get();
+                            if (a != null && ss != null) dockBackToHeader(a, ss);
+                        });
                         return;
                     }
                 } catch (Throwable ignored) {
                 }
             }
-            dockBackToHeader(activity, session);
+            dockBackToHeader(act, s);
         });
         FrameLayout.LayoutParams expandLp = new FrameLayout.LayoutParams(btnSize, btnSize, Gravity.TOP | Gravity.START);
         expandLp.setMargins(edgeMargin, edgeMargin, 0, 0);
@@ -1131,8 +1218,11 @@ public final class CommentVideoPip {
         // Top-right Close
         ImageView closeBtn = makeOverlayButton(activity, new CloseIconDrawable(), "Close mini-player", pad);
         closeBtn.setOnClickListener(v -> {
-            session.dismissedForHolder = true;
-            dismissFloating(activity, session, true);
+            Activity act = actRef.get();
+            Session s = sessionRef.get();
+            if (act == null || s == null) return;
+            s.dismissedForHolder = true;
+            dismissFloating(act, s, true);
         });
         FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(btnSize, btnSize, Gravity.TOP | Gravity.END);
         closeLp.setMargins(0, edgeMargin, edgeMargin, 0);
@@ -1145,24 +1235,28 @@ public final class CommentVideoPip {
 
         ImageView playBtn = makeOverlayButton(activity, null, "Play or pause", Math.round(5f * density));
         playBtn.setOnClickListener(v -> {
-            Object player = VideoPip.readExoPlayer(session.exoHelperRef.get());
+            Session s = sessionRef.get();
+            if (s == null) return;
+            Object player = VideoPip.readExoPlayer(s.exoHelperRef.get());
             if (player == null) return;
-            boolean next = !session.isPlaying;
+            boolean next = !s.isPlaying;
             VideoPip.setPlayerPlayWhenReady(player, next);
-            session.isPlaying = next;
-            updateControlIcons(session);
-            scheduleHideControls(session);
+            s.isPlaying = next;
+            updateControlIcons(s);
+            scheduleHideControls(s);
         });
 
         ImageView muteBtn = makeOverlayButton(activity, null, "Mute or unmute", Math.round(5f * density));
         muteBtn.setOnClickListener(v -> {
-            Object player = VideoPip.readExoPlayer(session.exoHelperRef.get());
+            Session s = sessionRef.get();
+            if (s == null) return;
+            Object player = VideoPip.readExoPlayer(s.exoHelperRef.get());
             if (player == null) return;
-            boolean nextMute = !session.muted;
+            boolean nextMute = !s.muted;
             VideoPip.setPlayerVolume(player, nextMute ? 0f : 1f);
-            session.muted = nextMute;
-            updateControlIcons(session);
-            scheduleHideControls(session);
+            s.muted = nextMute;
+            updateControlIcons(s);
+            scheduleHideControls(s);
         });
 
         LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(btnSize, btnSize);
@@ -1196,48 +1290,66 @@ public final class CommentVideoPip {
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override
                     public boolean onScaleBegin(ScaleGestureDetector detector) {
+                        PipCardLayout c = cardRef.get();
+                        Session s = sessionRef.get();
+                        if (c == null || s == null) return false;
                         gesturePinching[0] = true;
                         gestureResized[0] = true;
-                        pinchStartRect[0] = card.getX();
-                        pinchStartRect[1] = card.getY();
-                        pinchStartRect[2] = card.getWidth();
-                        pinchStartRect[3] = card.getHeight();
+                        pinchStartRect[0] = c.getX();
+                        pinchStartRect[1] = c.getY();
+                        pinchStartRect[2] = c.getWidth();
+                        pinchStartRect[3] = c.getHeight();
                         pinchTotalScale[0] = 1f;
-                        if (session.controlsVisible) setControlsVisible(session, false);
-                        if (session.cardBorder != null) {
-                            session.cardBorder.setStroke(borderActiveStroke, 0xAAFFFFFF);
+                        if (s.controlsVisible) setControlsVisible(s, false);
+                        GradientDrawable cb = s.cardBorder();
+                        if (cb != null) {
+                            cb.setStroke(borderActiveStroke, 0xAAFFFFFF);
                         }
-                        card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        c.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                         return true;
                     }
 
                     @Override
                     public boolean onScale(ScaleGestureDetector detector) {
+                        Activity act = actRef.get();
+                        FrameLayout r = rootRef.get();
+                        PipCardLayout c = cardRef.get();
+                        Session s = sessionRef.get();
+                        if (act == null || r == null || c == null || s == null) return false;
                         pinchTotalScale[0] *= detector.getScaleFactor();
-                        int[] bounds = safeBounds(activity, root);
+                        int[] bounds = safeBounds(act, r);
                         int availW = Math.max(1, bounds[2] - bounds[0]);
                         int availH = Math.max(1, bounds[3] - bounds[1]);
                         int maxW = Math.round(availW * 0.94f);
                         int maxH = Math.round(availH * 0.62f);
-                        float ar = clampedMiniAspectRatio(session.videoWidth, session.videoHeight);
+                        float ar = clampedMiniAspectRatio(s.videoWidth, s.videoHeight);
                         int[] res = computePinchResize(
                                 pinchStartRect[0], pinchStartRect[1],
                                 Math.round(pinchStartRect[2]), Math.round(pinchStartRect[3]),
                                 pinchTotalScale[0], ar, minResizeW, minResizeH, maxW, maxH,
                                 bounds[0], bounds[1], bounds[2], bounds[3]);
-                        applyCardGeometry(card, res[0], res[1], res[2], res[3]);
+                        applyCardGeometry(c, res[0], res[1], res[2], res[3]);
                         return true;
                     }
 
                     @Override
                     public void onScaleEnd(ScaleGestureDetector detector) {
-                        if (session.cardBorder != null) {
-                            session.cardBorder.setStroke(borderIdleStroke, 0x44FFFFFF);
+                        Activity act = actRef.get();
+                        FrameLayout r = rootRef.get();
+                        PipCardLayout c = cardRef.get();
+                        Session s = sessionRef.get();
+                        if (s != null) {
+                            GradientDrawable cb = s.cardBorder();
+                            if (cb != null) {
+                                cb.setStroke(borderIdleStroke, 0x44FFFFFF);
+                            }
                         }
-                        saveCardScale(activity, session, card.getWidth());
-                        saveCardPosition(activity, root, card);
-                        updateCornerGrip(activity, root, session);
-                        card.updateSystemGestureExclusion();
+                        if (act != null && r != null && c != null && s != null) {
+                            saveCardScale(act, s, c.getWidth());
+                            saveCardPosition(act, r, c);
+                            updateCornerGrip(act, r, s);
+                            c.updateSystemGestureExclusion();
+                        }
                     }
                 });
 
@@ -1251,6 +1363,11 @@ public final class CommentVideoPip {
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
+                Activity act = actRef.get();
+                FrameLayout r = rootRef.get();
+                PipCardLayout c = cardRef.get();
+                Session s = sessionRef.get();
+                if (act == null || r == null || c == null || s == null) return false;
                 scaleDetector.onTouchEvent(ev);
                 int action = ev.getActionMasked();
                 if (action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -1263,12 +1380,13 @@ public final class CommentVideoPip {
                     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                         gesturePinching[0] = false;
                         gestureResized[0] = false;
-                        if (session.cardBorder != null) {
-                            session.cardBorder.setStroke(borderIdleStroke, 0x44FFFFFF);
+                        GradientDrawable cb = s.cardBorder();
+                        if (cb != null) {
+                            cb.setStroke(borderIdleStroke, 0x44FFFFFF);
                         }
-                        saveCardScale(activity, session, v.getWidth());
-                        saveCardPosition(activity, root, v);
-                        updateCornerGrip(activity, root, session);
+                        saveCardScale(act, s, v.getWidth());
+                        saveCardPosition(act, r, v);
+                        updateCornerGrip(act, r, s);
                     }
                     return true;
                 }
@@ -1293,9 +1411,10 @@ public final class CommentVideoPip {
                             if (activeCorner != CORNER_NONE) {
                                 resizing = true;
                                 gestureResized[0] = true;
-                                if (session.controlsVisible) setControlsVisible(session, false);
-                                if (session.cardBorder != null) {
-                                    session.cardBorder.setStroke(borderActiveStroke, 0xAAFFFFFF);
+                                if (s.controlsVisible) setControlsVisible(s, false);
+                                GradientDrawable cb = s.cardBorder();
+                                if (cb != null) {
+                                    cb.setStroke(borderActiveStroke, 0xAAFFFFFF);
                                 }
                                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                             } else {
@@ -1303,19 +1422,19 @@ public final class CommentVideoPip {
                             }
                         }
                         if (resizing) {
-                            int[] bounds = safeBounds(activity, root);
+                            int[] bounds = safeBounds(act, r);
                             int availW = Math.max(1, bounds[2] - bounds[0]);
                             int availH = Math.max(1, bounds[3] - bounds[1]);
                             int maxW = Math.round(availW * 0.94f);
                             int maxH = Math.round(availH * 0.62f);
-                            float ar = clampedMiniAspectRatio(session.videoWidth, session.videoHeight);
+                            float ar = clampedMiniAspectRatio(s.videoWidth, s.videoHeight);
                             int[] res = computeCornerResize(
                                     activeCorner, startX, startY, startW, startH, dx, dy, ar,
                                     minResizeW, minResizeH, maxW, maxH,
                                     bounds[0], bounds[1], bounds[2], bounds[3]);
                             applyCardGeometry(v, res[0], res[1], res[2], res[3]);
                         } else if (dragging) {
-                            int[] bounds = safeBounds(activity, root);
+                            int[] bounds = safeBounds(act, r);
                             float maxX = Math.max(bounds[0], bounds[2] - v.getWidth());
                             float maxY = Math.max(bounds[1], bounds[3] - v.getHeight());
                             v.setX(clamp(startX + dx, bounds[0], maxX));
@@ -1326,19 +1445,20 @@ public final class CommentVideoPip {
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         if (resizing) {
-                            if (session.cardBorder != null) {
-                                session.cardBorder.setStroke(borderIdleStroke, 0x44FFFFFF);
+                            GradientDrawable cb = s.cardBorder();
+                            if (cb != null) {
+                                cb.setStroke(borderIdleStroke, 0x44FFFFFF);
                             }
-                            saveCardScale(activity, session, v.getWidth());
-                            saveCardPosition(activity, root, v);
-                            updateCornerGrip(activity, root, session);
-                            card.updateSystemGestureExclusion();
+                            saveCardScale(act, s, v.getWidth());
+                            saveCardPosition(act, r, v);
+                            updateCornerGrip(act, r, s);
+                            c.updateSystemGestureExclusion();
                         } else if (dragging) {
-                            saveCardPosition(activity, root, v);
-                            updateCornerGrip(activity, root, session);
-                            card.updateSystemGestureExclusion();
+                            saveCardPosition(act, r, v);
+                            updateCornerGrip(act, r, s);
+                            c.updateSystemGestureExclusion();
                         } else if (action == MotionEvent.ACTION_UP && !gestureResized[0]) {
-                            setControlsVisible(session, !session.controlsVisible);
+                            setControlsVisible(s, !s.controlsVisible);
                         }
                         resizing = false;
                         dragging = false;
@@ -1350,11 +1470,11 @@ public final class CommentVideoPip {
             }
         });
 
-        session.card = card;
-        session.miniTexture = tex;
-        session.controlsOverlay = overlay;
-        session.playBtn = playBtn;
-        session.muteBtn = muteBtn;
+        session.cardRef = new WeakReference<>(card);
+        session.miniTextureRef = new WeakReference<>(tex);
+        session.controlsOverlayRef = new WeakReference<>(overlay);
+        session.playBtnRef = new WeakReference<>(playBtn);
+        session.muteBtnRef = new WeakReference<>(muteBtn);
 
         FrameLayout.LayoutParams initLp = new FrameLayout.LayoutParams(
                 Math.round(160f * density), Math.round(90f * density), Gravity.TOP | Gravity.START);
@@ -1376,8 +1496,9 @@ public final class CommentVideoPip {
     }
 
     private static void resizeAndClampCard(Activity activity, Session session) {
-        if (session.card == null || !(session.card.getParent() instanceof FrameLayout)) return;
-        FrameLayout root = (FrameLayout) session.card.getParent();
+        PipCardLayout card = session.card();
+        if (card == null || !(card.getParent() instanceof FrameLayout)) return;
+        FrameLayout root = (FrameLayout) card.getParent();
         float density = activity.getResources().getDisplayMetrics().density;
         int[] bounds = safeBounds(activity, root);
         int availW = Math.max(1, bounds[2] - bounds[0]);
@@ -1388,13 +1509,13 @@ public final class CommentVideoPip {
                 session.videoWidth, session.videoHeight, density,
                 Math.round(availW * 0.94f), Math.round(availH * 0.62f), userScale);
 
-        ViewGroup.LayoutParams lp = session.card.getLayoutParams();
+        ViewGroup.LayoutParams lp = card.getLayoutParams();
         if (lp.width != size[0] || lp.height != size[1]) {
             lp.width = size[0];
             lp.height = size[1];
-            session.card.setLayoutParams(lp);
+            card.setLayoutParams(lp);
             if (Build.VERSION.SDK_INT >= 21) {
-                session.card.invalidateOutline();
+                card.invalidateOutline();
             }
         }
 
@@ -1402,20 +1523,22 @@ public final class CommentVideoPip {
         float maxY = Math.max(bounds[1], bounds[3] - size[1]);
         float xFrac = sp.getFloat(KEY_X_FRAC, 1f);
         float yFrac = sp.getFloat(KEY_Y_FRAC, 0f);
-        session.card.setX(clamp(bounds[0] + xFrac * (maxX - bounds[0]), bounds[0], maxX));
-        session.card.setY(clamp(bounds[1] + yFrac * (maxY - bounds[1]), bounds[1], maxY));
+        card.setX(clamp(bounds[0] + xFrac * (maxX - bounds[0]), bounds[0], maxX));
+        card.setY(clamp(bounds[1] + yFrac * (maxY - bounds[1]), bounds[1], maxY));
         updateCornerGrip(activity, root, session);
-        session.card.updateSystemGestureExclusion();
+        card.updateSystemGestureExclusion();
     }
 
     private static void updateCornerGrip(Activity activity, FrameLayout root, Session session) {
-        if (session.cornerGrip == null || session.card == null) return;
+        CornerGripView cornerGrip = session.cornerGrip();
+        PipCardLayout card = session.card();
+        if (cornerGrip == null || card == null) return;
         int[] bounds = safeBounds(activity, root);
-        ViewGroup.LayoutParams rawLp = session.card.getLayoutParams();
-        int cardW = session.card.getWidth() > 0 ? session.card.getWidth() : (rawLp != null ? rawLp.width : 0);
-        int cardH = session.card.getHeight() > 0 ? session.card.getHeight() : (rawLp != null ? rawLp.height : 0);
+        ViewGroup.LayoutParams rawLp = card.getLayoutParams();
+        int cardW = card.getWidth() > 0 ? card.getWidth() : (rawLp != null ? rawLp.width : 0);
+        int cardH = card.getHeight() > 0 ? card.getHeight() : (rawLp != null ? rawLp.height : 0);
         int corner = computeInnerCorner(
-                session.card.getX(), session.card.getY(), cardW, cardH,
+                card.getX(), card.getY(), cardW, cardH,
                 bounds[0], bounds[1], bounds[2], bounds[3]);
         int gravity;
         switch (corner) {
@@ -1433,14 +1556,14 @@ public final class CommentVideoPip {
                 gravity = Gravity.BOTTOM | Gravity.START;
                 break;
         }
-        if (session.cornerGrip.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams glp = (FrameLayout.LayoutParams) session.cornerGrip.getLayoutParams();
+        if (cornerGrip.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams glp = (FrameLayout.LayoutParams) cornerGrip.getLayoutParams();
             if (glp.gravity != gravity) {
                 glp.gravity = gravity;
-                session.cornerGrip.setLayoutParams(glp);
+                cornerGrip.setLayoutParams(glp);
             }
         }
-        session.cornerGrip.setCorner(corner);
+        cornerGrip.setCorner(corner);
     }
 
     private static void saveCardScale(Activity activity, Session session, int widthPx) {
@@ -1490,8 +1613,9 @@ public final class CommentVideoPip {
     private static void setControlsVisible(Session session, boolean visible) {
         cancelHideControls(session);
         session.controlsVisible = visible;
-        if (session.controlsOverlay != null) {
-            session.controlsOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+        View overlay = session.controlsOverlay();
+        if (overlay != null) {
+            overlay.setVisibility(visible ? View.VISIBLE : View.GONE);
         }
         if (visible) {
             updateControlIcons(session);
@@ -1501,10 +1625,14 @@ public final class CommentVideoPip {
 
     private static void scheduleHideControls(Session session) {
         cancelHideControls(session);
+        final WeakReference<Session> sessionRef = new WeakReference<>(session);
         Runnable r = () -> {
-            session.controlsVisible = false;
-            if (session.controlsOverlay != null) {
-                session.controlsOverlay.setVisibility(View.GONE);
+            Session s = sessionRef.get();
+            if (s == null) return;
+            s.controlsVisible = false;
+            View overlay = s.controlsOverlay();
+            if (overlay != null) {
+                overlay.setVisibility(View.GONE);
             }
         };
         session.hideControlsRunnable = r;
@@ -1519,11 +1647,13 @@ public final class CommentVideoPip {
     }
 
     private static void updateControlIcons(Session session) {
-        if (session.playBtn != null) {
-            session.playBtn.setImageBitmap(session.isPlaying ? VideoPip.iconPause() : VideoPip.iconPlay());
+        ImageView playBtn = session.playBtn();
+        if (playBtn != null) {
+            playBtn.setImageBitmap(session.isPlaying ? VideoPip.iconPause() : VideoPip.iconPlay());
         }
-        if (session.muteBtn != null) {
-            session.muteBtn.setImageBitmap(session.muted ? VideoPip.iconMuted() : VideoPip.iconUnmuted());
+        ImageView muteBtn = session.muteBtn();
+        if (muteBtn != null) {
+            muteBtn.setImageBitmap(session.muted ? VideoPip.iconMuted() : VideoPip.iconUnmuted());
         }
     }
 

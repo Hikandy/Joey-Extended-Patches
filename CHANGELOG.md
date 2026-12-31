@@ -5,6 +5,31 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.14](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.13...v2.2.14) (2026-12-31)
+
+### Bug Fixes & Memory Stability
+* **Fixed Activity/View memory leaks causing OS background kills & Joey splash reloads:**
+  * **`CommentNavigation.JUMP_BUTTONS`:** Changed `WeakHashMap<Object, View>` to `WeakHashMap<Object, WeakReference<View>>`, switched layout/position/touch closures to `WeakReference` + application `Context`, and added `OnAttachStateChangeListener` cleanup on detach so every closed `CommentActivity` is released immediately.
+  * **`ModernUi.BANNER_WATCH` (`BannerWatcher`):** Converted all strong `View` / `ViewTreeObserver` / `TextView` / `HeaderViews` / `Drawable` / `CharSequence` fields inside `BannerWatcher` to `WeakReference`s so `SubredditActivity` and `HomeActivity` are never pinned by their own banner watchers.
+  * **`CommentVideoPip.SESSIONS` & `VideoPipPatch.kt`:** Converted `Session` UI fields (`card`, `cardBorder`, `cornerGrip`, `miniTexture`, `controlsOverlay`, `playBtn`, `muteBtn`) to `WeakReference`s with `clearUiRefs()`, used `WeakReference`s in `ensureCardUi` listeners and `scheduleHideControls`, added `CommentVideoPip.onActivityDestroyed(Activity)` to evict and detach on destroy, and wired `CommentPipActivityDestroyFingerprint` to `onActivityDestroyed` instead of `onActivityStopped`.
+  * **`CommentDefer.PENDING` (`Watcher`):** Converted `Watcher.fragment` and `Watcher.view` to `WeakReference`s and cleared `viewRef` on `detach()`.
+* **Defense-in-depth lifecycle cleanup:**
+  * **`MorpheBackup`:** Stored `pendingActivityRef` and `openDialogRef` as `WeakReference`s and cleared `pendingActivityRef` immediately in `onActivityResult()`.
+  * **`VideoPip`:** Converted `PipSession.classicPipBtn` to `WeakReference<View>`, used `WeakReference<Activity>` inside the PiP `BroadcastReceiver`, and nulled `session.receiver` in `unregisterReceiver()`.
+  * **`PredictiveBack`:** Captured `WeakReference<Activity>` inside `sync()`'s back callback lambda.
+  * **`YouTubePlayer`:** Captured `WeakReference<Activity>` in `RESUME_PENDING` tasks and `WeakReference<Object>` / `WeakReference<Context>` in `FEED_PENDING` autoplay tasks.
+* **Memory pressure cache trimming (`SmoothScrolling.shouldTrimMemoryCache`):**
+  * Broadened image RAM cache eviction to trigger on `TRIM_MEMORY_RUNNING_LOW` (10) and `TRIM_MEMORY_MODERATE` (60) in addition to `RUNNING_CRITICAL` (15) and `COMPLETE` (80), while still keeping the cache warm on `UI_HIDDEN` (20) and `BACKGROUND` (40).
+
+### Tests & Verification
+* **Added automated memory-leak guard (`tools/leak-guard/MemoryLeakGuardTest.java`, `:patches:verifyMemoryLeaks`):**
+  * Reflection guards verify zero unallowlisted static strong UI/lifecycle fields and zero `WeakHashMap` values strongly retaining UI/lifecycle/key objects across all extension classes.
+  * Source regression checks guard `VideoPipPatch.kt`'s `onActivityDestroyed` hook and disallow raw `WeakHashMap<..., View|Activity|Dialog|Context>`.
+  * Real JVM GC reachability tests (`Unsafe.allocateInstance` + `WeakReference` + forced GC) verify collection and map eviction for `CommentNavigation`, `ModernUi.BannerWatcher`, `CommentVideoPip`, `CommentDefer`, `MorpheBackup`, `VideoPip`, and `PredictiveBack`.
+  * Wired `:patches:verifyMemoryLeaks` into both `check` and `generatePatchesList`.
+
+---
+
 ## [2.2.13](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.12...v2.2.13) (2026-12-31)
 
 ### Performance & Smoothness

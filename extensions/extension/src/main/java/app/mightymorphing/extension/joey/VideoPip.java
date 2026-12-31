@@ -106,13 +106,13 @@ public final class VideoPip {
         boolean wasInPip;
         boolean enteringPip;
         boolean receiverRegistered;
-        BroadcastReceiver receiver;
+        PipReceiver receiver;
         int videoWidth;
         int videoHeight;
         boolean isPlaying;
         boolean muted;
         WeakReference<Object> exoHelperRef = new WeakReference<>(null);
-        View classicPipBtn;
+        WeakReference<View> classicPipBtnRef = new WeakReference<>(null);
 
         PipSession(Activity activity) {
             int hash = System.identityHashCode(activity);
@@ -324,10 +324,11 @@ public final class VideoPip {
             }
             if (session != null) {
                 unregisterReceiver(activity, session);
-                if (session.classicPipBtn != null && session.classicPipBtn.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) session.classicPipBtn.getParent()).removeView(session.classicPipBtn);
+                View btn = session.classicPipBtnRef.get();
+                if (btn != null && btn.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) btn.getParent()).removeView(btn);
                 }
-                session.classicPipBtn = null;
+                session.classicPipBtnRef = new WeakReference<>(null);
             }
         } catch (Throwable ignored) {
         }
@@ -691,31 +692,43 @@ public final class VideoPip {
 
     // ---- Broadcast receiver for PiP actions ----
 
+    private static final class PipReceiver extends BroadcastReceiver {
+        private final WeakReference<Activity> actRef;
+        private final WeakReference<PipSession> sessionRef;
+
+        PipReceiver(Activity activity, PipSession session) {
+            this.actRef = new WeakReference<>(activity);
+            this.sessionRef = new WeakReference<>(session);
+        }
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            Activity act = actRef.get();
+            PipSession session = sessionRef.get();
+            if (intent == null || act == null || session == null || act.isFinishing()) return;
+            String actName = intent.getAction();
+            Object exoHelper = resolveExoHelper(act, session);
+            Object player = exoHelper == null ? null : readExoPlayer(exoHelper);
+            if (player == null) return;
+            if (session.actionTogglePlay.equals(actName)) {
+                boolean nextPlay = !session.isPlaying;
+                setPlayerPlayWhenReady(player, nextPlay);
+                session.isPlaying = nextPlay;
+                updatePipParams(act, session);
+            } else if (session.actionToggleMute.equals(actName)) {
+                boolean nextMute = !session.muted;
+                setPlayerVolume(player, nextMute ? 0f : 1f);
+                session.muted = nextMute;
+                updatePipParams(act, session);
+            }
+        }
+    }
+
     private static void registerReceiver(Activity activity, PipSession session) {
         if (session.receiverRegistered) return;
         try {
             if (session.receiver == null) {
-                session.receiver = new BroadcastReceiver() {
-                    @Override
-                    public void onReceive(Context context, Intent intent) {
-                        if (intent == null || activity.isFinishing()) return;
-                        String act = intent.getAction();
-                        Object exoHelper = resolveExoHelper(activity, session);
-                        Object player = exoHelper == null ? null : readExoPlayer(exoHelper);
-                        if (player == null) return;
-                        if (session.actionTogglePlay.equals(act)) {
-                            boolean nextPlay = !session.isPlaying;
-                            setPlayerPlayWhenReady(player, nextPlay);
-                            session.isPlaying = nextPlay;
-                            updatePipParams(activity, session);
-                        } else if (session.actionToggleMute.equals(act)) {
-                            boolean nextMute = !session.muted;
-                            setPlayerVolume(player, nextMute ? 0f : 1f);
-                            session.muted = nextMute;
-                            updatePipParams(activity, session);
-                        }
-                    }
-                };
+                session.receiver = new PipReceiver(activity, session);
             }
             IntentFilter filter = new IntentFilter();
             filter.addAction(session.actionTogglePlay);
@@ -737,6 +750,7 @@ public final class VideoPip {
         } catch (Throwable ignored) {
         } finally {
             session.receiverRegistered = false;
+            session.receiver = null;
         }
     }
 
@@ -768,8 +782,9 @@ public final class VideoPip {
             } catch (Throwable ignored) {
             }
         }
-        if (session.classicPipBtn != null) {
-            session.classicPipBtn.setVisibility(hide ? View.GONE : View.VISIBLE);
+        View classicPipBtn = session.classicPipBtnRef.get();
+        if (classicPipBtn != null) {
+            classicPipBtn.setVisibility(hide ? View.GONE : View.VISIBLE);
         }
         try {
             Object exoHelper = resolveExoHelper(activity, session);
@@ -853,23 +868,25 @@ public final class VideoPip {
     }
 
     private static void updateClassicPipButton(Activity activity, PipSession session) {
+        View classicPipBtn = session.classicPipBtnRef.get();
         if (ViewerDock.owns(activity)) {
-            if (session.classicPipBtn != null) {
-                session.classicPipBtn.setVisibility(View.GONE);
+            if (classicPipBtn != null) {
+                classicPipBtn.setVisibility(View.GONE);
             }
             return;
         }
         boolean show = isSupportedAndEnabled(activity) && isVideoVisible(activity) && !session.inPip;
         if (!show) {
-            if (session.classicPipBtn != null) session.classicPipBtn.setVisibility(View.GONE);
+            if (classicPipBtn != null) classicPipBtn.setVisibility(View.GONE);
             return;
         }
-        if (session.classicPipBtn == null || session.classicPipBtn.getParent() == null) {
+        if (classicPipBtn == null || classicPipBtn.getParent() == null) {
             View content = activity.findViewById(android.R.id.content);
             if (!(content instanceof FrameLayout)) return;
             View existing = content.findViewWithTag(CLASSIC_PIP_TAG);
             if (existing != null) {
-                session.classicPipBtn = existing;
+                classicPipBtn = existing;
+                session.classicPipBtnRef = new WeakReference<>(existing);
             } else {
                 float density = activity.getResources().getDisplayMetrics().density;
                 ImageView btn = createPipButton(activity);
@@ -881,10 +898,11 @@ public final class VideoPip {
                 lp.topMargin = inset + Math.round(64f * density);
                 lp.rightMargin = Math.round(12f * density);
                 ((FrameLayout) content).addView(btn, lp);
-                session.classicPipBtn = btn;
+                classicPipBtn = btn;
+                session.classicPipBtnRef = new WeakReference<>(btn);
             }
         }
-        session.classicPipBtn.setVisibility(View.VISIBLE);
+        classicPipBtn.setVisibility(View.VISIBLE);
     }
 
     // ---- Reflection & lookup helpers ----

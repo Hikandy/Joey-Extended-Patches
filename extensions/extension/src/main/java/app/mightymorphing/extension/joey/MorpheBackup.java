@@ -23,6 +23,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -76,9 +77,9 @@ public final class MorpheBackup {
             group("tts", "Text to speech", "Content", false, "tts_preferences"),
     };
 
-    private static Activity pendingActivity;
+    private static WeakReference<Activity> pendingActivityRef;
     private static List<Group> pendingGroups;
-    private static AlertDialog openDialog;
+    private static WeakReference<AlertDialog> openDialogRef;
 
     private MorpheBackup() {
     }
@@ -86,7 +87,7 @@ public final class MorpheBackup {
     public static void backup(Activity activity) {
         String account = signedInUsername(activity);
         showPicker(activity, true, null, account, null, chosen -> {
-            pendingActivity = activity;
+            pendingActivityRef = new WeakReference<>(activity);
             pendingGroups = chosen;
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -97,13 +98,14 @@ public final class MorpheBackup {
     }
 
     public static void restore(Activity activity) {
-        pendingActivity = activity;
+        pendingActivityRef = new WeakReference<>(activity);
         showPicker(activity, false, null, null, null, null);
     }
 
     public static boolean onActivityResult(int request, int result, Intent intent) {
         if (request != REQUEST_SAVE && request != REQUEST_OPEN) return false;
-        Activity activity = pendingActivity;
+        Activity activity = pendingActivityRef != null ? pendingActivityRef.get() : null;
+        pendingActivityRef = null;
         if (result != Activity.RESULT_OK || intent == null || intent.getData() == null || activity == null) {
             pendingGroups = null;
             return true;
@@ -365,7 +367,7 @@ public final class MorpheBackup {
         cancel.setOnClickListener(v -> dialog.dismiss());
         confirm.setOnClickListener(v -> {
             if (!backup && !fileReady) {
-                pendingActivity = activity;
+                pendingActivityRef = new WeakReference<>(activity);
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
@@ -386,8 +388,9 @@ public final class MorpheBackup {
             dialog.dismiss();
             choice.onChosen(chosen);
         });
-        if (openDialog != null) openDialog.dismiss();
-        openDialog = dialog;
+        AlertDialog prevDialog = openDialogRef != null ? openDialogRef.get() : null;
+        if (prevDialog != null) prevDialog.dismiss();
+        openDialogRef = new WeakReference<>(dialog);
     }
 
     private static void flushGrid(LinearLayout rows, List<View> batch) {

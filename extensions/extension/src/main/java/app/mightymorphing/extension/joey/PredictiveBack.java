@@ -437,7 +437,11 @@ public final class PredictiveBack {
         boolean want = shouldIntercept(s);
         if (want) {
             if (s.registrationToken == null && !sBridge.isFinishingOrDestroyed(activity)) {
-                s.registrationToken = sBridge.register(activity, () -> handleBack(activity, s));
+                final WeakReference<Activity> actRef = new WeakReference<>(activity);
+                s.registrationToken = sBridge.register(activity, () -> {
+                    Activity a = actRef.get();
+                    if (a != null) handleBack(a, s);
+                });
             }
         } else if (s.registrationToken != null) {
             Object token = s.registrationToken;

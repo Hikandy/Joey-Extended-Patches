@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -747,18 +748,21 @@ public final class YouTubePlayer {
         if (activity == null || !BatteryCleanup.isFeedActivityName(activity.getClass().getName())) return;
         if (!isFeedAutoplayEnabled()) return;
         cancelResumePending(activity);
+        final WeakReference<Activity> actRef = new WeakReference<>(activity);
         Runnable task = new Runnable() {
             @Override
             public void run() {
+                Activity act = actRef.get();
+                if (act == null) return;
                 synchronized (RESUME_PENDING) {
-                    if (RESUME_PENDING.get(activity) == this) {
-                        RESUME_PENDING.remove(activity);
+                    if (RESUME_PENDING.get(act) == this) {
+                        RESUME_PENDING.remove(act);
                     }
                 }
-                if (activity.isFinishing()) return;
-                if (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed()) return;
-                if (isScreenOffOrLocked(activity)) return;
-                ViewGroup rv = findVisibleFeedRecycler(activity);
+                if (act.isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= 17 && act.isDestroyed()) return;
+                if (isScreenOffOrLocked(act)) return;
+                ViewGroup rv = findVisibleFeedRecycler(act);
                 if (rv != null) {
                     dispatchFeedAutoplay(rv, -2);
                 }
@@ -857,36 +861,45 @@ public final class YouTubePlayer {
                 fp.url = url;
                 fp.inFlight = false;
                 expectedGen = ++fp.gen;
+                Context rawAppCtx = ctx != null ? ctx.getApplicationContext() : null;
+                final WeakReference<Object> holderRef = new WeakReference<>(holder);
+                final WeakReference<Context> ctxRef = new WeakReference<>(rawAppCtx != null ? rawAppCtx : ctx);
                 task = () -> {
+                    Object h = holderRef.get();
+                    if (h == null) return;
                     synchronized (FEED_PENDING) {
-                        FeedPending cur = FEED_PENDING.get(holder);
+                        FeedPending cur = FEED_PENDING.get(h);
                         if (cur == null || cur.gen != expectedGen) return;
                         cur.pending = null;
-                        if (!isFeedHolderActive(holder, url, expectedGen)) {
+                        if (!isFeedHolderActive(h, url, expectedGen)) {
                             cur.inFlight = false;
                             return;
                         }
                         cur.inFlight = true;
                     }
-                    Context useCtx = ctx != null ? ctx : ModernUi.getContext();
+                    Context localCtx = ctxRef.get();
+                    Context useCtx = localCtx != null ? localCtx : ModernUi.getContext();
                     Log.i(TAG, "feedAutoplay extract id=" + parsed.videoId + " startMs=" + parsed.startMs);
                     LOADER.execute(() -> {
                         boolean handedToMain = false;
                         try {
-                            if (!isFeedHolderActive(holder, url, expectedGen)) return;
+                            Object bgH = holderRef.get();
+                            if (bgH == null || !isFeedHolderActive(bgH, url, expectedGen)) return;
                             ResolvedStream stream = getOrExtract(useCtx, parsed.videoId, maxH);
                             handedToMain = MAIN.post(() -> {
-                                clearFeedInFlight(holder, expectedGen);
-                                if (!isFeedHolderActive(holder, url, expectedGen)) return;
+                                Object uiH = holderRef.get();
+                                if (uiH == null) return;
+                                clearFeedInFlight(uiH, expectedGen);
+                                if (!isFeedHolderActive(uiH, url, expectedGen)) return;
                                 if (stream == null) {
                                     Log.i(TAG, "feedAutoplay silent fallback id=" + parsed.videoId);
                                     return;
                                 }
                                 try {
-                                    initFeedPlayer(holder);
+                                    initFeedPlayer(uiH);
                                     String key = syntheticKey(parsed.videoId);
                                     PLAYBACK_ENTRIES.put(key, new PlaybackEntry(stream, parsed.startMs));
-                                    deliverToFeedHolder(holder, key);
+                                    deliverToFeedHolder(uiH, key);
                                     Log.i(TAG, "feedAutoplay started id=" + parsed.videoId + " h=" + stream.height);
                                 } catch (Throwable t) {
                                     Log.w(TAG, "feedAutoplay start failed: " + t.getClass().getSimpleName());
@@ -894,7 +907,8 @@ public final class YouTubePlayer {
                             });
                         } finally {
                             if (!handedToMain) {
-                                clearFeedInFlight(holder, expectedGen);
+                                Object finH = holderRef.get();
+                                if (finH != null) clearFeedInFlight(finH, expectedGen);
                             }
                         }
                     });

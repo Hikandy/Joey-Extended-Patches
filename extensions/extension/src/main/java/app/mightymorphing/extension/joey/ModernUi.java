@@ -2016,16 +2016,20 @@ public final class ModernUi {
         private static final int SETTLE_FRAMES = 3;
         private static final long NO_ART_TIMEOUT_MS = 5000L;
 
-        final View banner;
+        private static <T> T refGet(WeakReference<T> ref) {
+            return ref == null ? null : ref.get();
+        }
+
+        final WeakReference<View> bannerRef;
         final ViewTreeObserver.OnPreDrawListener predraw;
         final View.OnLayoutChangeListener layoutListener;
         final android.text.TextWatcher textWatcher;
-        ViewTreeObserver observer;
-        View listenedContainer;
-        View listenedAppbar;
-        TextView listenedHeadline;
-        TextView listenedDesc;
-        HeaderViews views;
+        WeakReference<ViewTreeObserver> observerRef;
+        WeakReference<View> listenedContainerRef;
+        WeakReference<View> listenedAppbarRef;
+        WeakReference<TextView> listenedHeadlineRef;
+        WeakReference<TextView> listenedDescRef;
+        WeakReference<HeaderViews> viewsRef;
         boolean armed;
         boolean dirty = true;
         boolean initialized;
@@ -2048,13 +2052,13 @@ public final class ModernUi {
         int lastCardHeight;
         int lastChipCount;
         int lastChipState;
-        android.graphics.drawable.Drawable lastDrawable;
-        CharSequence lastHeadline;
-        CharSequence lastDesc;
+        WeakReference<android.graphics.drawable.Drawable> lastDrawableRef;
+        WeakReference<CharSequence> lastHeadlineRef;
+        WeakReference<CharSequence> lastDescRef;
         Palette lastPalette;
 
         BannerWatcher(View banner) {
-            this.banner = banner;
+            this.bannerRef = new WeakReference<>(banner);
             this.predraw = () -> {
                 onPreDraw();
                 return true;
@@ -2084,11 +2088,12 @@ public final class ModernUi {
             if (markDirty) dirty = true;
             stableFrames = 0;
             armedAt = android.os.SystemClock.uptimeMillis();
-            if (!armed && !appbarCollapsed && banner.isAttachedToWindow()) {
+            View banner = refGet(bannerRef);
+            if (banner != null && !armed && !appbarCollapsed && banner.isAttachedToWindow()) {
                 ViewTreeObserver vto = banner.getViewTreeObserver();
                 if (vto != null && vto.isAlive()) {
                     vto.addOnPreDrawListener(predraw);
-                    observer = vto;
+                    observerRef = new WeakReference<>(vto);
                     armed = true;
                 }
             }
@@ -2097,39 +2102,47 @@ public final class ModernUi {
         void disarm() {
             if (!armed) return;
             armed = false;
+            ViewTreeObserver observer = refGet(observerRef);
             if (observer != null && observer.isAlive()) {
                 observer.removeOnPreDrawListener(predraw);
             }
-            ViewTreeObserver current = banner.getViewTreeObserver();
-            if (current != null && current.isAlive() && current != observer) {
-                current.removeOnPreDrawListener(predraw);
+            View banner = refGet(bannerRef);
+            if (banner != null) {
+                ViewTreeObserver current = banner.getViewTreeObserver();
+                if (current != null && current.isAlive() && current != observer) {
+                    current.removeOnPreDrawListener(predraw);
+                }
             }
-            observer = null;
+            observerRef = null;
         }
 
         void wireDependencies(View container, View collapsing, HeaderViews headerViews) {
-            this.views = headerViews;
+            this.viewsRef = headerViews == null ? null : new WeakReference<>(headerViews);
+            View listenedContainer = refGet(listenedContainerRef);
             if (container != null && container != listenedContainer) {
                 if (listenedContainer != null) listenedContainer.removeOnLayoutChangeListener(layoutListener);
                 container.addOnLayoutChangeListener(layoutListener);
-                listenedContainer = container;
+                listenedContainerRef = new WeakReference<>(container);
             }
             if (headerViews != null) {
+                TextView listenedHeadline = refGet(listenedHeadlineRef);
                 if (headerViews.headline != null && headerViews.headline != listenedHeadline) {
                     if (listenedHeadline != null) listenedHeadline.removeTextChangedListener(textWatcher);
                     headerViews.headline.addTextChangedListener(textWatcher);
-                    listenedHeadline = headerViews.headline;
+                    listenedHeadlineRef = new WeakReference<>(headerViews.headline);
                 }
+                TextView listenedDesc = refGet(listenedDescRef);
                 if (headerViews.desc != null && headerViews.desc != listenedDesc) {
                     if (listenedDesc != null) listenedDesc.removeTextChangedListener(textWatcher);
                     headerViews.desc.addTextChangedListener(textWatcher);
-                    listenedDesc = headerViews.desc;
+                    listenedDescRef = new WeakReference<>(headerViews.desc);
                 }
             }
             View appbar = collapsing != null && collapsing.getParent() instanceof View
                     ? (View) collapsing.getParent() : null;
+            View listenedAppbar = refGet(listenedAppbarRef);
             if (appbar != null && appbar != listenedAppbar) {
-                listenedAppbar = appbar;
+                listenedAppbarRef = new WeakReference<>(appbar);
                 attachAppbarListener(appbar);
             }
         }
@@ -2172,7 +2185,8 @@ public final class ModernUi {
         }
 
         void onPreDraw() {
-            if (!banner.isAttachedToWindow() || banner.getLayoutParams() == null) {
+            View banner = refGet(bannerRef);
+            if (banner == null || !banner.isAttachedToWindow() || banner.getLayoutParams() == null) {
                 disarm();
                 return;
             }
@@ -2196,7 +2210,10 @@ public final class ModernUi {
          * queries, and full signature hashing while waiting for async image loads, then disarms.
          */
         private boolean fastSettled() {
-            View container = views != null ? views.container : null;
+            View banner = refGet(bannerRef);
+            HeaderViews views = refGet(viewsRef);
+            if (banner == null || views == null) return false;
+            View container = views.container;
             if (container == null || banner.getParent() != container) return false;
             ViewGroup.LayoutParams lp = banner.getLayoutParams();
             if (lp == null || lp.height != targetHeight || banner.getMinimumHeight() != targetHeight) return false;
@@ -2211,13 +2228,13 @@ public final class ModernUi {
                 ImageView iv = (ImageView) banner;
                 if (iv.getAdjustViewBounds()) return false;
                 currentDrawable = iv.getDrawable();
-                if (currentDrawable != lastDrawable) return false;
+                if (currentDrawable != refGet(lastDrawableRef)) return false;
                 if (!hidden && (iv.getColorFilter() != null || iv.getImageAlpha() == 0)) return false;
             }
             if (!hidden && (banner.getBackground() != null || banner.willNotDraw())) return false;
             CharSequence headline = views.headline == null ? null : views.headline.getText();
             CharSequence desc = views.desc == null ? null : views.desc.getText();
-            if (headline != lastHeadline || desc != lastDesc) return false;
+            if (headline != refGet(lastHeadlineRef) || desc != refGet(lastDescRef)) return false;
             View card = views.card(container);
             int cardHeight = card == null ? -1 : card.getHeight();
             if (cardHeight != lastCardHeight) return false;
@@ -2263,7 +2280,9 @@ public final class ModernUi {
         }
 
         void snapshot(View container, HeaderViews headerViews, boolean isHidden, int height) {
-            this.views = headerViews;
+            View banner = refGet(bannerRef);
+            if (banner == null || headerViews == null) return;
+            this.viewsRef = new WeakReference<>(headerViews);
             this.hidden = isHidden;
             this.targetHeight = height;
             this.targetVis = isHidden ? View.INVISIBLE : View.VISIBLE;
@@ -2278,14 +2297,16 @@ public final class ModernUi {
             this.lastPalette = sPalette;
             if (banner instanceof ImageView) {
                 android.graphics.drawable.Drawable d = ((ImageView) banner).getDrawable();
-                this.lastDrawable = d;
+                this.lastDrawableRef = d == null ? null : new WeakReference<>(d);
                 this.hasBitmap = bitmapOf(d) != null;
             } else {
-                this.lastDrawable = null;
+                this.lastDrawableRef = null;
                 this.hasBitmap = true;
             }
-            this.lastHeadline = headerViews.headline == null ? null : headerViews.headline.getText();
-            this.lastDesc = headerViews.desc == null ? null : headerViews.desc.getText();
+            CharSequence headline = headerViews.headline == null ? null : headerViews.headline.getText();
+            CharSequence desc = headerViews.desc == null ? null : headerViews.desc.getText();
+            this.lastHeadlineRef = headline == null ? null : new WeakReference<>(headline);
+            this.lastDescRef = desc == null ? null : new WeakReference<>(desc);
             View card = headerViews.card(container);
             this.lastCardHeight = card == null ? -1 : card.getHeight();
             if (headerViews.chips instanceof ViewGroup) {

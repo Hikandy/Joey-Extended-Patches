@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.view.View;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
 
@@ -87,16 +88,17 @@ public final class CommentDefer {
 
     private static final class Watcher implements View.OnAttachStateChangeListener,
             View.OnLayoutChangeListener, Runnable {
-        private final Object fragment;
-        private View view;
+        private final WeakReference<Object> fragmentRef;
+        private WeakReference<View> viewRef;
         private boolean attached;
 
         Watcher(Object fragment, View view) {
-            this.fragment = fragment;
-            this.view = view;
+            this.fragmentRef = new WeakReference<>(fragment);
+            this.viewRef = view == null ? null : new WeakReference<>(view);
         }
 
         void attach() {
+            View view = viewRef != null ? viewRef.get() : null;
             if (attached || view == null) return;
             attached = true;
             view.addOnAttachStateChangeListener(this);
@@ -106,29 +108,42 @@ public final class CommentDefer {
         }
 
         void detach() {
-            if (!attached) return;
+            if (!attached) {
+                viewRef = null;
+                return;
+            }
             attached = false;
+            View view = viewRef != null ? viewRef.get() : null;
             if (view != null) {
                 view.removeCallbacks(this);
                 view.removeOnAttachStateChangeListener(this);
                 view.removeOnLayoutChangeListener(this);
             }
+            viewRef = null;
         }
 
         private void check() {
             if (!attached) return;
+            Object fragment = fragmentRef.get();
+            if (fragment == null) {
+                detach();
+                return;
+            }
             View now = viewOf(fragment);
             if (now == null || !now.isAttachedToWindow()) {
                 detachWatcher(fragment);
                 return;
             }
+            View view = viewRef != null ? viewRef.get() : null;
             if (now != view) {
-                view.removeCallbacks(this);
-                view.removeOnAttachStateChangeListener(this);
-                view.removeOnLayoutChangeListener(this);
-                view = now;
-                view.addOnAttachStateChangeListener(this);
-                view.addOnLayoutChangeListener(this);
+                if (view != null) {
+                    view.removeCallbacks(this);
+                    view.removeOnAttachStateChangeListener(this);
+                    view.removeOnLayoutChangeListener(this);
+                }
+                viewRef = new WeakReference<>(now);
+                now.addOnAttachStateChangeListener(this);
+                now.addOnLayoutChangeListener(this);
             }
             if (onScreen(now)) {
                 release(fragment);
@@ -147,7 +162,12 @@ public final class CommentDefer {
 
         @Override
         public void onViewDetachedFromWindow(View v) {
-            detachWatcher(fragment);
+            Object fragment = fragmentRef.get();
+            if (fragment != null) {
+                detachWatcher(fragment);
+            } else {
+                detach();
+            }
         }
 
         @Override

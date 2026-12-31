@@ -28,6 +28,7 @@ import android.widget.RelativeLayout;
 import android.widget.TableLayout;
 import android.widget.TextView;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
@@ -61,7 +62,7 @@ public final class CommentNavigation {
     private static volatile Boolean sCollapseEnabled;
     private static volatile Boolean sJumpEnabled;
 
-    private static final WeakHashMap<Object, View> JUMP_BUTTONS = new WeakHashMap<>();
+    private static final WeakHashMap<Object, WeakReference<View>> JUMP_BUTTONS = new WeakHashMap<>();
 
     // Cached reflection handles
     private static volatile boolean sSheetFieldsDone;
@@ -452,7 +453,7 @@ public final class CommentNavigation {
 
             if (existing != null) {
                 synchronized (JUMP_BUTTONS) {
-                    JUMP_BUTTONS.put(commentFragment, existing);
+                    JUMP_BUTTONS.put(commentFragment, new WeakReference<>(existing));
                 }
                 updateJumpButtonVisibility(commentFragment, existing);
                 return;
@@ -468,7 +469,7 @@ public final class CommentNavigation {
                     View rvExisting = host.findViewWithTag(TAG_JUMP_BTN);
                     if (rvExisting != null) {
                         synchronized (JUMP_BUTTONS) {
-                            JUMP_BUTTONS.put(commentFragment, rvExisting);
+                            JUMP_BUTTONS.put(commentFragment, new WeakReference<>(rvExisting));
                         }
                         updateJumpButtonVisibility(commentFragment, rvExisting);
                         return;
@@ -492,14 +493,29 @@ public final class CommentNavigation {
             finalHost.addView(btn, lp);
 
             synchronized (JUMP_BUTTONS) {
-                JUMP_BUTTONS.put(commentFragment, btn);
+                JUMP_BUTTONS.put(commentFragment, new WeakReference<>(btn));
             }
 
-            final Runnable applyPos = () -> positionJumpButton(ctx, finalHost, btn, btnSize, density);
+            Context appCtx = ctx.getApplicationContext();
+            if (appCtx == null) appCtx = ctx;
+            final Context finalAppCtx = appCtx;
+            final WeakReference<ViewGroup> hostRef = new WeakReference<>(finalHost);
+            final WeakReference<View> btnRef = new WeakReference<>(btn);
+            final Runnable applyPos = () -> {
+                ViewGroup h = hostRef.get();
+                View b = btnRef.get();
+                if (h != null && b != null) {
+                    positionJumpButton(finalAppCtx, h, b, btnSize, density);
+                }
+            };
             finalHost.post(applyPos);
             finalHost.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
                 if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
-                    positionJumpButton(ctx, finalHost, btn, btnSize, density);
+                    ViewGroup h = hostRef.get();
+                    View jb = btnRef.get();
+                    if (h != null && jb != null) {
+                        positionJumpButton(finalAppCtx, h, jb, btnSize, density);
+                    }
                 }
             });
 
@@ -514,7 +530,8 @@ public final class CommentNavigation {
         try {
             View btn;
             synchronized (JUMP_BUTTONS) {
-                btn = JUMP_BUTTONS.get(commentFragment);
+                WeakReference<View> ref = JUMP_BUTTONS.get(commentFragment);
+                btn = ref != null ? ref.get() : null;
             }
             if (btn == null) return;
             Context ctx = btn.getContext();
@@ -651,18 +668,44 @@ public final class CommentNavigation {
     private static void setupJumpButtonTouch(Object commentFragment, Context ctx, ViewGroup host,
                                              View btn, int btnSize, float density) {
         final float touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        Context appCtx = ctx.getApplicationContext();
+        if (appCtx == null) appCtx = ctx;
+        final Context finalAppCtx = appCtx;
+        final WeakReference<Object> fragRef = new WeakReference<>(commentFragment);
+        final WeakReference<ViewGroup> hostRef = new WeakReference<>(host);
+        final WeakReference<View> btnRef = new WeakReference<>(btn);
         final Handler handler = new Handler(Looper.getMainLooper());
         final TouchState state = new TouchState();
         final float[] startPos = new float[2];
 
         final Runnable longPress = () -> {
             if (!state.onLongPressFired()) return;
-            btn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            btn.animate().scaleX(1.08f).scaleY(1.08f).setDuration(90)
-                    .withEndAction(() -> btn.animate().scaleX(1f).scaleY(1f).setDuration(100).start())
+            View jb = btnRef.get();
+            Object frag = fragRef.get();
+            if (jb == null || frag == null) return;
+            jb.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            jb.animate().scaleX(1.08f).scaleY(1.08f).setDuration(90)
+                    .withEndAction(() -> {
+                        View endBtn = btnRef.get();
+                        if (endBtn != null) {
+                            endBtn.animate().scaleX(1f).scaleY(1f).setDuration(100).start();
+                        }
+                    })
                     .start();
-            jumpTopLevel(commentFragment, false);
+            jumpTopLevel(frag, false);
         };
+
+        btn.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                handler.removeCallbacks(longPress);
+                state.onCancel();
+            }
+        });
 
         btn.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
@@ -689,18 +732,21 @@ public final class CommentNavigation {
                     }
                 }
                 if (state.dragging) {
-                    int hostW = host.getWidth();
-                    int hostH = host.getHeight();
-                    if (hostW > 0 && hostH > 0) {
-                        int[] pad = safeBoundsPadding(ctx, host, density);
-                        float nx = startPos[0] + (rawX - state.downX);
-                        float ny = startPos[1] + (rawY - state.downY);
-                        int minX = pad[0];
-                        int maxX = Math.max(minX, hostW - pad[2] - btnSize);
-                        int minY = pad[1];
-                        int maxY = Math.max(minY, hostH - pad[3] - btnSize);
-                        v.setX(Math.max(minX, Math.min(nx, maxX)));
-                        v.setY(Math.max(minY, Math.min(ny, maxY)));
+                    ViewGroup h = hostRef.get();
+                    if (h != null) {
+                        int hostW = h.getWidth();
+                        int hostH = h.getHeight();
+                        if (hostW > 0 && hostH > 0) {
+                            int[] pad = safeBoundsPadding(finalAppCtx, h, density);
+                            float nx = startPos[0] + (rawX - state.downX);
+                            float ny = startPos[1] + (rawY - state.downY);
+                            int minX = pad[0];
+                            int maxX = Math.max(minX, hostW - pad[2] - btnSize);
+                            int minY = pad[1];
+                            int maxY = Math.max(minY, hostH - pad[3] - btnSize);
+                            v.setX(Math.max(minX, Math.min(nx, maxX)));
+                            v.setY(Math.max(minY, Math.min(ny, maxY)));
+                        }
                     }
                 }
                 return true;
@@ -710,20 +756,24 @@ public final class CommentNavigation {
                 v.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
                 TouchAction result = state.onUp();
                 if (result == TouchAction.DRAG_END) {
-                    int hostW = host.getWidth();
-                    int hostH = host.getHeight();
-                    if (hostW > 0 && hostH > 0) {
-                        int[] pad = safeBoundsPadding(ctx, host, density);
-                        float[] ratios = computeNormalizedRatio(v.getX(), v.getY(),
-                                hostW, hostH, btnSize, pad[0], pad[1], pad[2], pad[3]);
-                        prefs(ctx).edit()
-                                .putFloat(KEY_JUMP_X_RATIO, ratios[0])
-                                .putFloat(KEY_JUMP_Y_RATIO, ratios[1])
-                                .apply();
+                    ViewGroup h = hostRef.get();
+                    if (h != null) {
+                        int hostW = h.getWidth();
+                        int hostH = h.getHeight();
+                        if (hostW > 0 && hostH > 0) {
+                            int[] pad = safeBoundsPadding(finalAppCtx, h, density);
+                            float[] ratios = computeNormalizedRatio(v.getX(), v.getY(),
+                                    hostW, hostH, btnSize, pad[0], pad[1], pad[2], pad[3]);
+                            prefs(finalAppCtx).edit()
+                                    .putFloat(KEY_JUMP_X_RATIO, ratios[0])
+                                    .putFloat(KEY_JUMP_Y_RATIO, ratios[1])
+                                    .apply();
+                        }
                     }
                 } else if (result == TouchAction.TAP) {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    jumpTopLevel(commentFragment, true);
+                    Object frag = fragRef.get();
+                    if (frag != null) jumpTopLevel(frag, true);
                 }
                 return true;
             }
