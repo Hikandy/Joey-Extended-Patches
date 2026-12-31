@@ -62,6 +62,10 @@ public final class CommentDefer {
     /** Joey's CommentsFragment.T(): the page is on screen now. Run the load it was holding. */
     public static void visible(Object fragment) {
         release(fragment);
+        try {
+            CommentMedia.prefetchFromFragment(fragment);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void detachWatcher(Object fragment) {

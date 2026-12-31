@@ -29,6 +29,12 @@ public class LruCache<K, V> {
         return prev;
     }
 
+    public synchronized V remove(K key) {
+        V prev = map.remove(key);
+        if (prev != null) size -= sizeOf(key, prev);
+        return prev;
+    }
+
     public synchronized void evictAll() {
         trimToSize(-1);
     }

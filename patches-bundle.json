@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-31T04:08:35",
-  "description": "## 2.2.17 — Joey Extended Patches\n\nRemoves the **Tap-to-Top & Tap-Again-to-Return** patch, restoring Joey's default toolbar, Go-to-top FAB, and bottom-tab reselect behavior.\n\n### Removed in 2.2.17\n* Removed `TapToTopReturnPatch.kt` and `TapToTopReturn.java` and detached them from **Modern UI** and **Media and tweaks**.\n* Removed the **Tap-to-top & return** toggle from Morphe Settings → Navigation & Comments (`Collapse to root` and `Floating comment jump button` remain).",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.17/patches-2.2.17.mpp",
+  "created_at": "2026-12-31T08:00:18",
+  "description": "## 2.2.18 — Joey Extended Patches\n\nEliminates the **comment GIF grey-box flash** and speeds up Giphy/comment GIF loading dramatically.\n\n### Performance & Media in 2.2.18\n* **0 ms synchronous pre-decoded attachment:** Prefetched and revisited comment GIFs attach pre-decoded animated drawables (or sampled frame-0 / poster bitmaps) right inside `bind()` — zero grey placeholder flash.\n* **4×–15× smaller Giphy WebP (`200.webp`) + `200_s.gif` posters:** Streams compact animated WebP inline on Android 9+ with automatic `200.gif` / `giphy.gif` fallback while keeping original `.gif` for downloads.\n* **OkHttp3 HTTP/2 + 8-thread pool:** Routes `CommentMedia` through `FastImageLoader` (HTTP/2 pooling + parallel Range chunks for `>= 1 MB`) with `HttpURLConnection` fallback.\n* **Aggressive active-post prefetching:** Starts prefetching immediately on thread open (before initial `RecyclerView` layout) and on horizontal swipe via `CommentDefer.visible()`, scanning up to 80 comments ahead and prefetching external Giphy/Imgur links.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.18/patches-2.2.18.mpp",
   "signature_download_url": "",
-  "version": "2.2.17"
+  "version": "2.2.18"
 }

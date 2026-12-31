@@ -5,6 +5,17 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.18](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.17...v2.2.18) (2026-12-31)
+
+### Performance & Media
+* **Instant zero-grey-box comment GIFs & faster Giphy loading (`CommentMedia`, `CommentDefer`):**
+  * **Synchronous pre-decoded attachment in `bind()`:** Added `PREDECODED_ANIM` (16 unattached pre-decoded animated drawables, consumed on take) and `POSTER_BITMAPS` (16 MB sampled static poster/frame-0 cache) so prefetched and revisited comment GIFs render on frame 1 at `0 ms` with zero grey-box flash and zero layout jump.
+  * **Fast Giphy WebP (`200.webp`) + static `200_s.gif` posters:** Uses Giphy's 4×–15× smaller `200.webp` rendition inline on Android 9+ (`200.gif` fallback on older APIs, `giphy.gif` final fallback) with instant `200_s.gif` preview posters while keeping original `giphy.gif` for Save/Download.
+  * **OkHttp3 HTTP/2 & chunked fetching:** Routed `CommentMedia` downloads through `FastImageLoader.getStreamFromNetwork()` (HTTP/2 pooling + parallel Range chunks for `>= 1 MB`) with automatic `HttpURLConnection` fallback, and widened `MEDIA_POOL` from 6 to 8 threads.
+  * **Fixed thread-open & scroll prefetching:** Uses `getUserVisibleHint()` so the opened post prefetches immediately before initial `RecyclerView` layout, expands lookahead (80 initial comments / 16 seeds, 30 scroll comments / 12 seeds, 24 queued tasks), fixes `JsonNode.asText()` reading of `body_html`, prefetches external Giphy/Imgur links, and triggers prefetch on horizontal swipe via `CommentDefer.visible()`.
+
+---
+
 ## [2.2.17](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.16...v2.2.17) (2026-12-31)
 
 ### Removed
