@@ -34,6 +34,7 @@ import android.util.LruCache;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -42,27 +43,36 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -101,6 +111,70 @@ public final class CommentMedia {
         }
     };
     private static final ExecutorService LOADER = idlePool(3);
+    private static final ExecutorService MEDIA_POOL = priorityIdlePool(6);
+    private static final AtomicLong TASK_SEQ = new AtomicLong();
+    private static final AtomicInteger BIND_GEN = new AtomicInteger();
+    private static final int TAG_BIND_GEN = 0x4d4f0118;
+
+    private static final String DISK_CACHE_DIR_NAME = "morphe-comment-media";
+    private static final long DISK_CACHE_MAX_BYTES = 64L * 1024 * 1024;
+    private static final int DISK_CACHE_MAX_FILES = 120;
+    private static final int DISK_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+    private static volatile File sDiskCacheDir;
+    private static final AtomicInteger DISK_WRITE_COUNT = new AtomicInteger();
+
+    private static final int PREFETCH_AHEAD_COMMENTS = 8;
+    private static final int PREFETCH_INITIAL_COMMENTS = 10;
+    private static final int MAX_IN_FLIGHT_PREFETCH = 4;
+    private static final WeakHashMap<View, Integer> PREFETCH_LAST_END = new WeakHashMap<>();
+    private static final Map<String, Boolean> PREFETCHED_URLS = lruBoolMap(256);
+    private static final AtomicInteger IN_FLIGHT_PREFETCH = new AtomicInteger();
+    private static final ConcurrentHashMap<String, InFlightFetch> IN_FLIGHT = new ConcurrentHashMap<>();
+    private static final Map<String, String> POSTER_BY_URL = lruMap(256);
+
+    private static volatile boolean sPrefetchReflectDone;
+    private static volatile Field sFragDataF;
+    private static volatile Field sFragRvF;
+    private static volatile Field sAdapterDataF;
+    private static volatile Method sN9dCountM;
+    private static volatile Method sN9dGetM;
+    private static volatile Method sItemNodeM;
+    private static volatile Method sItemCollapsedM;
+    private static volatile Field sNodeCommentF;
+    private static volatile Method sModelJsonM;
+
+    static final class PriorityTask implements Runnable, Comparable<PriorityTask> {
+        final int priority;
+        final long seq;
+        final Runnable action;
+
+        PriorityTask(int priority, Runnable action) {
+            this.priority = priority;
+            this.seq = TASK_SEQ.getAndIncrement();
+            this.action = action;
+        }
+
+        @Override
+        public void run() {
+            action.run();
+        }
+
+        @Override
+        public int compareTo(PriorityTask other) {
+            int cmp = Integer.compare(this.priority, other.priority);
+            if (cmp != 0) return cmp;
+            // Visible binds (0) run LIFO so the comment you stopped on jumps ahead of scrolled-past rows.
+            // Prefetch tasks (>0) run FIFO so closer upcoming comments warm up first.
+            return this.priority == 0
+                    ? Long.compare(other.seq, this.seq)
+                    : Long.compare(this.seq, other.seq);
+        }
+    }
+
+    private static final class InFlightFetch {
+        final CountDownLatch latch = new CountDownLatch(1);
+        volatile Grab result;
+    }
 
     /** Core threads exit after 30s of inactivity so idle pools retain no live workers. */
     static ExecutorService idlePool(int threads) {
@@ -109,11 +183,57 @@ public final class CommentMedia {
         executor.allowCoreThreadTimeOut(true);
         return executor;
     }
+
+    private static ExecutorService priorityIdlePool(int threads) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                threads, threads, 30L, TimeUnit.SECONDS, new PriorityBlockingQueue<>());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    private static void submitMedia(int priority, Runnable action) {
+        MEDIA_POOL.execute(new PriorityTask(priority, action));
+    }
+
+    private static Map<String, Boolean> lruBoolMap(int maxEntries) {
+        return Collections.synchronizedMap(new LinkedHashMap<String, Boolean>(maxEntries + 1, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > maxEntries;
+            }
+        });
+    }
+
+    /** Releases raw comment-media RAM caches under OS memory pressure (disk cache stays warm). */
+    public static void clearMemoryCache() {
+        try {
+            CACHE.evictAll();
+        } catch (Throwable ignored) {
+        }
+        try {
+            VIDEO_FRAMES.evictAll();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void initCacheDir(Context context) {
+        if (sDiskCacheDir != null || context == null) return;
+        try {
+            Context app = context.getApplicationContext();
+            if (app == null) app = context;
+            File cache = app.getCacheDir();
+            if (cache != null) {
+                sDiskCacheDir = new File(cache, DISK_CACHE_DIR_NAME);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static final Map<String, String> YOUTUBE_TITLES = new ConcurrentHashMap<>();
     private static final Pattern YOUTUBE_ID = Pattern.compile(
             "(?:youtube\\.com/(?:watch\\?v=|embed/|shorts/)|youtu\\.be/)([A-Za-z0-9_-]{11})");
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final LruCache<String, byte[]> CACHE = new LruCache<String, byte[]>(24 * 1024 * 1024) {
+    private static final LruCache<String, byte[]> CACHE = new LruCache<String, byte[]>(32 * 1024 * 1024) {
         @Override
         protected int sizeOf(String key, byte[] value) {
             return value.length;
@@ -1092,6 +1212,12 @@ public final class CommentMedia {
                 if (isDirectGif(gifSource)) item.gifUrl = gifSource;
             }
             item.thumb = original;
+            if (item.gif && !item.emote) {
+                String pUrl = previewFrame(entry);
+                if (!pUrl.isEmpty() && !pUrl.equals(item.thumb)) {
+                    POSTER_BY_URL.put(item.thumb, pUrl);
+                }
+            }
 
             if (!item.gif && !item.emote) {
                 JSONArray p = entry.optJSONArray("p");
@@ -1137,6 +1263,9 @@ public final class CommentMedia {
     public static void bind(TextView view, SpannableStringBuilder text) {
         if (view == null || text == null) return;
         try {
+            initCacheDir(view.getContext());
+            int gen = BIND_GEN.incrementAndGet();
+            view.setTag(TAG_BIND_GEN, gen);
             CommentGifWatcher.clear(view);
             ImageSpan[] spans = text.getSpans(0, text.length(), ImageSpan.class);
             attachPlayerLinks(view, text);
@@ -1174,9 +1303,11 @@ public final class CommentMedia {
                 MediaSpan media = emote
                         ? new MediaSpan(view, url, null, false, false, false, w, h, emoteH, emoteH * 4, emoteH, false)
                         : new MediaSpan(view, url, href.isEmpty() ? null : href, gif, playLink, unresolved, w, h, maxMediaH, maxMediaW, maxMediaH, true);
+                media.bindGen = gen;
                 text.setSpan(media, start, end, flags);
                 media.load();
             }
+            prefetchFromView(view);
         } catch (Throwable t) {
             Log.w(TAG, "bind failed", t);
         }
@@ -1350,6 +1481,8 @@ public final class CommentMedia {
         private int resizeStartW;
         private Drawable drawable;
         private boolean previewOnly;
+        private boolean showingTempPoster;
+        int bindGen;
         private final boolean youtube;
         private String youtubeTitle;
         private List<Drawable> tiles;
@@ -1813,9 +1946,17 @@ public final class CommentMedia {
             attach(drawable);
         }
 
+        private boolean isStillBound() {
+            TextView tv = view.get();
+            if (tv == null) return false;
+            if (bindGen == 0) return true;
+            Object tag = tv.getTag(TAG_BIND_GEN);
+            return !(tag instanceof Integer) || ((Integer) tag) == bindGen;
+        }
+
         void load() {
             if (unresolved) {
-                LOADER.execute(this::resolveLink);
+                submitMedia(0, this::resolveLink);
                 return;
             }
             final int decodeH = height > 0 ? height : targetH;
@@ -1823,7 +1964,34 @@ public final class CommentMedia {
             final boolean markPlay = playLink;
             TextView tv = view.get();
             final long limit = tv == null ? 50L * 1024 * 1024 : MorpheSettings.mediaLimitBytes(tv.getContext());
-            LOADER.execute(() -> loadUrl(url, decodeH, animated, markPlay, limit));
+            submitMedia(0, () -> loadUrl(url, decodeH, animated, markPlay, limit));
+            // LIFO queue: submit fast static poster AFTER the full GIF so it pops first and renders
+            // immediately while another worker streams & decodes the full animated GIF.
+            if (animated && CACHE.get(url + "#" + limit) == null) {
+                String posterUrl = POSTER_BY_URL.get(url);
+                if (posterUrl != null && !posterUrl.isEmpty()) {
+                    submitMedia(0, () -> loadTempPoster(posterUrl, decodeH, limit));
+                }
+            }
+        }
+
+        private void loadTempPoster(String posterUrl, int decodeH, long limit) {
+            try {
+                if (!isStillBound() || drawable != null) return;
+                Grab grab = fetch(posterUrl, limit);
+                if (grab == null || grab.bytes == null || grab.partial) return;
+                if (!isStillBound() || drawable != null) return;
+                Object decoded = decode(posterUrl, grab.bytes, decodeH, false);
+                if (decoded == null) return;
+                MAIN.post(() -> attachTempPoster(decoded));
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private void attachTempPoster(Object decoded) {
+            if (!isStillBound() || drawable != null || !(decoded instanceof Drawable)) return;
+            showingTempPoster = true;
+            attach(decoded);
         }
 
         private void resolveLink() {
@@ -1925,19 +2093,25 @@ public final class CommentMedia {
 
         private boolean loadUrl(String source, int decodeH, boolean animated, boolean markPlay, long limit) {
             try {
+                if (!isStillBound()) return false;
                 Grab grab = fetch(source, limit);
                 if (grab == null || grab.bytes == null) return false;
+                if (!isStillBound()) return false;
                 if (grab.partial) {
                     if (!animated) return false;
                     Object preview = openingFrames(grab.bytes, decodeH);
                     if (preview == null) return false;
-                    MAIN.post(() -> attachPreview(preview));
+                    MAIN.post(() -> {
+                        if (isStillBound()) attachPreview(preview);
+                    });
                     return true;
                 }
                 Object decoded = decode(source, grab.bytes, decodeH, animated);
                 if (decoded == null) return false;
                 MAIN.post(() -> {
+                    if (!isStillBound()) return;
                     if (markPlay) previewOnly = true;
+                    showingTempPoster = false;
                     attach(decoded);
                 });
                 return true;
@@ -1999,11 +2173,17 @@ public final class CommentMedia {
 
         private void attach(Object decoded) {
             TextView tv = view.get();
-            if (tv == null || !(decoded instanceof Drawable)) return;
+            if (tv == null || !(decoded instanceof Drawable) || !isStillBound()) return;
             Drawable d = (Drawable) decoded;
             if (d instanceof Animatable && !shown(tv)) {
                 d.setCallback(null);
                 return;
+            }
+            Drawable prev = drawable;
+            if (prev != null && prev != d) {
+                MAIN.removeCallbacksAndMessages(prev);
+                if (prev instanceof Animatable) ((Animatable) prev).stop();
+                prev.setCallback(null);
             }
             int oldW = width;
             int oldH = height;
@@ -2019,7 +2199,12 @@ public final class CommentMedia {
             awaitingDraw = false;
             drawable = d;
             d.setCallback(this);
-            if ((gif || d instanceof Animatable) && !MorpheSettings.autoplay(tv.getContext())) previewOnly = true;
+            if (showingTempPoster) {
+                // Static poster while full animated GIF streams in: don't flash play/gif badges.
+                showingTempPoster = true;
+            } else if ((gif || d instanceof Animatable) && !MorpheSettings.autoplay(tv.getContext())) {
+                previewOnly = true;
+            }
             if (d instanceof Animatable && !previewOnly) {
                 if (CommentGifWatcher.isVisibleOnScreen(tv, visibleRect)) {
                     awaitingDraw = true;
@@ -2145,6 +2330,260 @@ public final class CommentMedia {
 
     // endregion
 
+    // region prefetch
+
+    private static final class PrefetchSeed {
+        final String bodyHtml;
+        final String ownJson;
+
+        PrefetchSeed(String bodyHtml, String ownJson) {
+            this.bodyHtml = bodyHtml;
+            this.ownJson = ownJson;
+        }
+    }
+
+    /** Called when comments finish loading for a fragment (CommentNavigation hook). */
+    public static void prefetchFromFragment(Object commentFragment) {
+        if (commentFragment == null) return;
+        try {
+            if (!MorpheSettings.inlineComments()) return;
+            ensurePrefetchReflection();
+            if (sFragRvF == null || sFragDataF == null) return;
+            Object rvObj = sFragRvF.get(commentFragment);
+            Object n9d = sFragDataF.get(commentFragment);
+            if (!(rvObj instanceof View) || n9d == null) return;
+            View rv = (View) rvObj;
+            if (!isCommentRvVisible(rv)) return;
+            initCacheDir(rv.getContext());
+            long limit = MorpheSettings.mediaLimitBytes(rv.getContext());
+            prefetchRange(rv, n9d, 0, PREFETCH_INITIAL_COMMENTS, limit, true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Called as the user scrolls a comment RecyclerView (CommentVideoPip hook). */
+    public static void prefetchFromRecycler(View rv) {
+        if (rv == null) return;
+        try {
+            if (!MorpheSettings.inlineComments() || !isCommentRvVisible(rv)) return;
+            initCacheDir(rv.getContext());
+            ensurePrefetchReflection();
+            if (sAdapterDataF == null || sN9dCountM == null || sN9dGetM == null) return;
+            Object adapter = rv.getClass().getMethod("getAdapter").invoke(rv);
+            if (adapter == null || !sAdapterDataF.getDeclaringClass().isInstance(adapter)) return;
+            Object n9d = sAdapterDataF.get(adapter);
+            if (n9d == null) return;
+            int count = (Integer) sN9dCountM.invoke(n9d);
+            if (count <= 0) return;
+
+            int lastVisible = readLastVisiblePos(rv);
+            if (lastVisible < 0) return;
+            int start = Math.max(0, lastVisible + 1);
+            int end = Math.min(count - 1, lastVisible + PREFETCH_AHEAD_COMMENTS);
+            if (start > end) return;
+
+            synchronized (PREFETCH_LAST_END) {
+                Integer prev = PREFETCH_LAST_END.get(rv);
+                if (prev != null) {
+                    if (lastVisible >= prev - 6 && end <= prev) return;
+                }
+                PREFETCH_LAST_END.put(rv, end);
+            }
+
+            long limit = MorpheSettings.mediaLimitBytes(rv.getContext());
+            prefetchRange(rv, n9d, start, end, limit, false);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void prefetchFromView(View v) {
+        if (v == null) return;
+        ViewParent p = v.getParent();
+        for (int i = 0; i < 8 && p instanceof View; i++) {
+            for (Class<?> c = p.getClass(); c != null; c = c.getSuperclass()) {
+                if ("androidx.recyclerview.widget.RecyclerView".equals(c.getName())) {
+                    prefetchFromRecycler((View) p);
+                    return;
+                }
+            }
+            p = p.getParent();
+        }
+    }
+
+    private static void prefetchRange(View rv, Object n9d, int start, int end, long limit, boolean force) {
+        try {
+            ensurePrefetchReflection();
+            if (sN9dCountM == null || sN9dGetM == null || sItemNodeM == null
+                    || sNodeCommentF == null || sModelJsonM == null) {
+                return;
+            }
+            int count = (Integer) sN9dCountM.invoke(n9d);
+            if (count <= 0) return;
+            int clampedStart = Math.max(0, start);
+            int clampedEnd = Math.min(count - 1, end);
+            if (clampedStart > clampedEnd) return;
+            if (force) {
+                synchronized (PREFETCH_LAST_END) {
+                    PREFETCH_LAST_END.put(rv, clampedEnd);
+                }
+            }
+
+            List<PrefetchSeed> seeds = null;
+            for (int i = clampedStart; i <= clampedEnd; i++) {
+                Object item = sN9dGetM.invoke(n9d, i);
+                if (item == null) continue;
+                if (sItemCollapsedM != null && Boolean.TRUE.equals(sItemCollapsedM.invoke(item))) continue;
+                Object node = sItemNodeM.invoke(item);
+                if (node == null || !sNodeCommentF.getDeclaringClass().isInstance(node)) continue;
+                Object comment = sNodeCommentF.get(node);
+                if (comment == null || !sModelJsonM.getDeclaringClass().isInstance(comment)) continue;
+                Object jsonNode = sModelJsonM.invoke(comment);
+                if (jsonNode == null) continue;
+                boolean hasMeta = nodeChild(jsonNode, "media_metadata") != null
+                        || nodeChild(jsonNode, "media") != null
+                        || nodeChild(jsonNode, "secure_media") != null
+                        || nodeChild(jsonNode, "preview") != null;
+                Object bodyNode = nodeChild(jsonNode, "body_html");
+                String bodyHtml = bodyNode == null ? "" : String.valueOf(bodyNode);
+                if (!hasMeta && !hint(bodyHtml)) continue;
+                if (seeds == null) seeds = new ArrayList<>(4);
+                seeds.add(new PrefetchSeed(bodyHtml, ownJson(jsonNode)));
+            }
+            if (seeds == null || seeds.isEmpty()) return;
+
+            final List<PrefetchSeed> finalSeeds = seeds;
+            submitMedia(1, () -> enqueuePrefetchUrls(finalSeeds, limit));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void enqueuePrefetchUrls(List<PrefetchSeed> seeds, long limit) {
+        try {
+            for (int s = 0; s < seeds.size(); s++) {
+                if (IN_FLIGHT_PREFETCH.get() >= MAX_IN_FLIGHT_PREFETCH) return;
+                PrefetchSeed seed = seeds.get(s);
+                Map<String, Media> media = sources(seed.ownJson);
+                for (Media item : media.values()) {
+                    if (item.play || item.emote || item.thumb == null || item.thumb.isEmpty()) continue;
+                    enqueueSinglePrefetch(item.thumb, limit);
+                    if (item.gif) {
+                        String posterUrl = POSTER_BY_URL.get(item.thumb);
+                        if (posterUrl != null && !posterUrl.isEmpty()) {
+                            enqueueSinglePrefetch(posterUrl, limit);
+                        }
+                    }
+                    if (IN_FLIGHT_PREFETCH.get() >= MAX_IN_FLIGHT_PREFETCH) return;
+                }
+                if (seed.bodyHtml != null && !seed.bodyHtml.isEmpty()) {
+                    Matcher dm = DIRECT.matcher(seed.bodyHtml);
+                    while (dm.find()) {
+                        String directUrl = dm.group(0);
+                        enqueueSinglePrefetch(directUrl, limit);
+                        if (IN_FLIGHT_PREFETCH.get() >= MAX_IN_FLIGHT_PREFETCH) return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void enqueueSinglePrefetch(String url, long limit) {
+        if (url == null || url.isEmpty() || !url.startsWith("http")) return;
+        String cacheKey = url + "#" + limit;
+        if (CACHE.get(cacheKey) != null) return;
+        synchronized (PREFETCHED_URLS) {
+            if (PREFETCHED_URLS.containsKey(cacheKey)) return;
+            PREFETCHED_URLS.put(cacheKey, Boolean.TRUE);
+        }
+        if (IN_FLIGHT_PREFETCH.incrementAndGet() > MAX_IN_FLIGHT_PREFETCH) {
+            IN_FLIGHT_PREFETCH.decrementAndGet();
+            return;
+        }
+        submitMedia(1, () -> {
+            try {
+                fetch(url, limit);
+            } catch (Throwable ignored) {
+            } finally {
+                IN_FLIGHT_PREFETCH.decrementAndGet();
+            }
+        });
+    }
+
+    private static boolean isCommentRvVisible(View rv) {
+        if (rv == null || !rv.isShown() || !rv.isAttachedToWindow() || rv.getWidth() <= 0) return false;
+        try {
+            int screenW = rv.getResources().getDisplayMetrics().widthPixels;
+            Rect r = new Rect();
+            if (!rv.getGlobalVisibleRect(r)) return false;
+            int overlap = Math.min(screenW, r.right) - Math.max(0, r.left);
+            return overlap >= screenW / 2;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int readLastVisiblePos(View rv) {
+        try {
+            Object lm = rv.getClass().getMethod("getLayoutManager").invoke(rv);
+            if (lm == null) return -1;
+            try {
+                Object res = lm.getClass().getMethod("findLastVisibleItemPosition").invoke(lm);
+                if (res instanceof Integer) return (Integer) res;
+            } catch (NoSuchMethodException ignored) {
+            }
+            Object first = lm.getClass().getMethod("findFirstVisibleItemPosition").invoke(lm);
+            if (first instanceof Integer && (Integer) first >= 0) return (Integer) first + 5;
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private static void ensurePrefetchReflection() {
+        if (sPrefetchReflectDone) return;
+        synchronized (CommentMedia.class) {
+            if (sPrefetchReflectDone) return;
+            try {
+                Class<?> fragCls = Class.forName("ja.h");
+                sFragDataF = declared(fragCls, "A");
+                sFragRvF = declared(fragCls, "y");
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> adapterCls = Class.forName("n9.q");
+                sAdapterDataF = declared(adapterCls, "k");
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> dCls = Class.forName("n9.d");
+                sN9dCountM = dCls.getMethod("J");
+                sN9dGetM = dCls.getMethod("l", int.class);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> pCls = Class.forName("n9.p");
+                sItemNodeM = pCls.getMethod("e");
+                sItemCollapsedM = pCls.getMethod("i");
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> nodeCls = Class.forName("net.dean.jraw.models.CommentNode");
+                sNodeCommentF = declared(nodeCls, "d");
+                Class<?> modelCls = Class.forName("u7.d");
+                sModelJsonM = modelCls.getMethod("n");
+            } catch (Throwable ignored) {
+            }
+            sPrefetchReflectDone = true;
+        }
+    }
+
+    private static Field declared(Class<?> cls, String name) throws NoSuchFieldException {
+        Field f = cls.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    // endregion
+
     // region loading
 
     private static final class Grab {
@@ -2157,13 +2596,131 @@ public final class CommentMedia {
         }
     }
 
+    static byte[] capPartialBytes(byte[] raw, int maxBytes) {
+        if (raw == null) return null;
+        int cap = Math.max(0, maxBytes);
+        return raw.length <= cap ? raw : Arrays.copyOf(raw, cap);
+    }
+
+    static String diskCacheFileName(String key) {
+        String safe = key == null ? "" : key;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(safe.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            char[] hex = new char[digest.length * 2];
+            final char[] digits = "0123456789abcdef".toCharArray();
+            for (int i = 0; i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                hex[i * 2] = digits[v >>> 4];
+                hex[i * 2 + 1] = digits[v & 0x0F];
+            }
+            return new String(hex);
+        } catch (Throwable ignored) {
+            return Integer.toHexString(safe.hashCode()) + "_" + safe.length();
+        }
+    }
+
+    private static byte[] readDiskCache(String cacheKey) {
+        File dir = sDiskCacheDir;
+        if (dir == null || !dir.isDirectory()) return null;
+        File file = new File(dir, diskCacheFileName(cacheKey));
+        if (!file.isFile()) return null;
+        long len = file.length();
+        if (len <= 0 || len > DISK_CACHE_MAX_ENTRY_BYTES) return null;
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] out = new byte[(int) len];
+            int offset = 0;
+            while (offset < out.length) {
+                int n = in.read(out, offset, out.length - offset);
+                if (n < 0) break;
+                offset += n;
+            }
+            if (offset != out.length) return null;
+            file.setLastModified(System.currentTimeMillis());
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeDiskCache(String cacheKey, byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || bytes.length > DISK_CACHE_MAX_ENTRY_BYTES) return;
+        File dir = sDiskCacheDir;
+        if (dir == null) return;
+        if (!dir.isDirectory() && !dir.mkdirs()) return;
+        String name = diskCacheFileName(cacheKey);
+        File target = new File(dir, name);
+        File tmp = new File(dir, name + "." + Thread.currentThread().getId() + ".tmp");
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bytes);
+            }
+            if (target.exists()) target.delete();
+            if (!tmp.renameTo(target)) tmp.delete();
+            if ((DISK_WRITE_COUNT.incrementAndGet() & 15) == 0) {
+                trimDiskCache(dir, DISK_CACHE_MAX_BYTES, DISK_CACHE_MAX_FILES);
+            }
+        } catch (Throwable ignored) {
+            tmp.delete();
+        }
+    }
+
+    static void trimDiskCache(File dir, long maxBytes, int maxFiles) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files == null || files.length == 0) return;
+        long now = System.currentTimeMillis();
+        List<File> kept = new ArrayList<>(files.length);
+        long totalBytes = 0L;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            if (f.getName().endsWith(".tmp")) {
+                if (now - f.lastModified() > 60_000L) f.delete();
+                continue;
+            }
+            kept.add(f);
+            totalBytes += f.length();
+        }
+        if (kept.size() <= maxFiles && totalBytes <= maxBytes) return;
+        kept.sort(Comparator.comparingLong(File::lastModified));
+        int remaining = kept.size();
+        for (File f : kept) {
+            if (remaining <= maxFiles && totalBytes <= maxBytes) break;
+            long sz = f.length();
+            if (f.delete()) {
+                totalBytes -= sz;
+                remaining--;
+            }
+        }
+    }
+
     private static Grab fetch(String url, long limit) throws Exception {
         String cacheKey = url + "#" + limit;
         byte[] cached = CACHE.get(cacheKey);
         if (cached != null) return new Grab(cached, false);
-        long cap = limit < 0 ? Long.MAX_VALUE : limit;
-        HttpURLConnection conn = connect(url, null);
+
+        byte[] onDisk = readDiskCache(cacheKey);
+        if (onDisk != null) {
+            CACHE.put(cacheKey, onDisk);
+            return new Grab(onDisk, false);
+        }
+
+        InFlightFetch mine = new InFlightFetch();
+        InFlightFetch existing = IN_FLIGHT.putIfAbsent(cacheKey, mine);
+        if (existing != null) {
+            try {
+                existing.latch.await(25, TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return existing.result;
+        }
+
+        Grab result = null;
+        HttpURLConnection conn = null;
         try {
+            long cap = limit < 0 ? Long.MAX_VALUE : limit;
+            conn = connect(url, null);
             int code = conn.getResponseCode();
             if (code / 100 != 2 && code != HttpURLConnection.HTTP_PARTIAL) {
                 Log.d(TAG, "http " + code + " for " + url);
@@ -2174,50 +2731,38 @@ public final class CommentMedia {
                 Log.d(TAG, length + " bytes is over the inline limit for " + url);
                 conn.disconnect();
                 conn = null;
-                return new Grab(prefix(url), true);
+                result = new Grab(prefix(url), true);
+                return result;
             }
-            ByteArrayOutputStream kept = new ByteArrayOutputStream();
+            int initCap = (length > 0 && length <= 2 * 1024 * 1024) ? length : 65536;
+            ByteArrayOutputStream kept = new ByteArrayOutputStream(initCap);
             int total = 0;
             try (InputStream in = conn.getInputStream()) {
                 byte[] buf = new byte[16 * 1024];
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (kept.size() < POSTER_BYTES) {
-                        int room = POSTER_BYTES - kept.size();
-                        kept.write(buf, 0, Math.min(n, room));
-                    }
+                    kept.write(buf, 0, n);
                     total += n;
                     if (total > cap) {
                         Log.d(TAG, "passed the inline limit while reading " + url);
-                        return new Grab(kept.toByteArray(), true);
+                        result = new Grab(capPartialBytes(kept.toByteArray(), POSTER_BYTES), true);
+                        return result;
                     }
                 }
             }
             byte[] bytes = kept.toByteArray();
-            if (total > POSTER_BYTES) {
-                bytes = readFully(url, total);
-            }
-            if (bytes == null) return null;
+            if (bytes.length == 0) return null;
             CACHE.put(cacheKey, bytes);
-            return new Grab(bytes, false);
+            if (bytes.length <= DISK_CACHE_MAX_ENTRY_BYTES) {
+                writeDiskCache(cacheKey, bytes);
+            }
+            result = new Grab(bytes, false);
+            return result;
         } finally {
             if (conn != null) conn.disconnect();
-        }
-    }
-
-    /** Files under the limit but over the poster window are read in full for real playback. */
-    private static byte[] readFully(String url, int expected) throws Exception {
-        HttpURLConnection conn = connect(url, null);
-        try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(expected);
-            try (InputStream in = conn.getInputStream()) {
-                byte[] buf = new byte[16 * 1024];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            }
-            return out.toByteArray();
-        } finally {
-            conn.disconnect();
+            mine.result = result;
+            IN_FLIGHT.remove(cacheKey, mine);
+            mine.latch.countDown();
         }
     }
 

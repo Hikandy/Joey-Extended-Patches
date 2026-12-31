@@ -5,6 +5,18 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.15](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.14...v2.2.15) (2026-12-31)
+
+### Performance & Media
+* **Faster inline comment GIF & media loading (`CommentMedia`, `CommentNavigation`, `CommentVideoPip`, `SmoothScrolling`):**
+  * **Fixed > 4 MB GIF double-download & added request coalescing:** Removed the second `readFully()` HTTP request when a GIF exceeded 4 MB — responses now stream in a single pass with `CountDownLatch` coalescing so duplicate concurrent requests share one download.
+  * **Persistent LRU disk cache (`morphe-comment-media`):** Added a 64 MB / 120-file LRU disk cache (16 MB per-entry cap, atomic `.tmp` rename, automatic oldest-first trimming) plus a 32 MB RAM cache cleared on OS memory pressure via `SmoothScrolling.clearImageMemoryCache()`.
+  * **Prioritized 6-thread pool & stale-row cancellation:** Replaced the shared 3-thread FIFO queue with a 6-thread `PriorityBlockingQueue` pool (`LIFO` for visible binds so the GIF you stopped on jumps ahead of scrolled-past rows; `FIFO` for low-priority prefetch). Tagging each `TextView` with a bind generation cancels queued downloads/decodes for recycled rows.
+  * **Instant static preview poster:** Shows Reddit's `p[]` preview frame immediately while the full animated GIF streams in the background (without flashing play/`gif` badges), then swaps seamlessly to live animation.
+  * **Ahead-of-scroll comment media prefetch:** Prefetches inline images/GIFs up to 8 comments ahead while scrolling (and 10 comments on initial thread load) only on the visible comment `RecyclerView` (`>= 50%` horizontal overlap guard so off-screen ViewPager neighbour posts never prefetch).
+
+---
+
 ## [2.2.14](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.13...v2.2.14) (2026-12-31)
 
 ### Bug Fixes & Memory Stability

@@ -369,6 +369,10 @@ public final class SmoothScrolling {
             clear.invoke(loader);
         } catch (Throwable ignored) {
         }
+        try {
+            CommentMedia.clearMemoryCache();
+        } catch (Throwable ignored) {
+        }
     }
 
     public static int fadeDuration(int original) {

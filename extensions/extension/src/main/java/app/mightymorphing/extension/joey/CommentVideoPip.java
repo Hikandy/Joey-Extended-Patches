@@ -511,6 +511,7 @@ public final class CommentVideoPip {
 
     public static void onCommentRecyclerScrolled(View rv) {
         if (rv == null) return;
+        CommentMedia.prefetchFromRecycler(rv);
         try {
             Activity activity = unwrapActivity(rv.getContext());
             if (!isCommentActivity(activity) || activity.isFinishing()) return;

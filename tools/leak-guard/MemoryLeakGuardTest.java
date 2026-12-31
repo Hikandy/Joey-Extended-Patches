@@ -135,6 +135,7 @@ public final class MemoryLeakGuardTest {
         runGcTestMorpheBackup();
         runGcTestVideoPip();
         runGcTestPredictiveBack();
+        runGcTestCommentMediaPrefetch();
 
         System.out.println("\nMemoryLeakGuardTest: passed=" + sPassed + " failed=" + sFailed);
         if (sFailed > 0) {
@@ -530,6 +531,27 @@ public final class MemoryLeakGuardTest {
         }
         if (ok) pass("GC: PredictiveBack.STATES collects Activity");
         else fail("GC: PredictiveBack.STATES", "act=" + actRef.get() + " size=" + states.size());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void runGcTestCommentMediaPrefetch() throws Exception {
+        Class<?> cls = Class.forName(EXT_PKG + ".CommentMedia");
+        WeakHashMap<Object, Object> map =
+                (WeakHashMap<Object, Object>) staticField(cls, "PREFETCH_LAST_END").get(null);
+
+        Object fakeRv = allocate("android.view.View");
+        WeakReference<Object> rvRef = new WeakReference<>(fakeRv);
+        synchronized (map) {
+            map.put(fakeRv, Integer.valueOf(12));
+        }
+        fakeRv = null;
+
+        boolean ok = awaitGc(rvRef);
+        synchronized (map) {
+            ok = ok && map.isEmpty();
+        }
+        if (ok) pass("GC: CommentMedia.PREFETCH_LAST_END collects RecyclerView");
+        else fail("GC: CommentMedia.PREFETCH_LAST_END", "rv=" + rvRef.get() + " size=" + map.size());
     }
 
     // ---- Helpers ----

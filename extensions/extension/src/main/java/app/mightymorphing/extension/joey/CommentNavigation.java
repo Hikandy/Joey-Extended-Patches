@@ -528,6 +528,10 @@ public final class CommentNavigation {
     public static void onCommentsUpdated(Object commentFragment) {
         if (commentFragment == null) return;
         try {
+            CommentMedia.prefetchFromFragment(commentFragment);
+        } catch (Throwable ignored) {
+        }
+        try {
             View btn;
             synchronized (JUMP_BUTTONS) {
                 WeakReference<View> ref = JUMP_BUTTONS.get(commentFragment);
