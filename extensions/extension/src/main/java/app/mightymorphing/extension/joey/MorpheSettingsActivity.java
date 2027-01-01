@@ -374,13 +374,13 @@ public final class MorpheSettingsActivity extends Activity {
                         TurboLoader.isPrefetchEnabled(activity),
                         (btn, checked) -> TurboLoader.setPrefetchEnabled(activity, checked));
                 View fastOpenRow = toggleRow(activity, "Snappy screen open animation",
-                        "Shortens post & media open transition to a fluid 95 ms glide while keeping Predictive Back swipe-close intact",
+                        "Shortens post & media open transition to a fluid 180 ms glide while keeping the feed visible underneath and Predictive Back swipe-close intact",
                         TurboLoader.isFastOpenEnabled(activity),
                         (btn, checked) -> TurboLoader.setFastOpenEnabled(activity, checked));
                 setRowEnabled(prefetchRow, turboOn);
                 setRowEnabled(fastOpenRow, turboOn);
                 perfCard.addView(toggleRow(activity, "Turbo post & comment loading",
-                        "8-thread pool, HTTP/2 + shared DNS, 0 ms pacing/delay, pre-parsed JSON, page-1 feed cache, GIF pre-warming, 7 warm tabs & fast ExoPlayer start",
+                        "8-thread pool, HTTP/2 + shared DNS, 0 ms pacing/delay, pre-parsed JSON, page-1 feed cache, GIF pre-warming, 5 warm tabs & fast ExoPlayer start",
                         turboOn,
                         (btn, checked) -> {
                             TurboLoader.setEnabled(activity, checked);

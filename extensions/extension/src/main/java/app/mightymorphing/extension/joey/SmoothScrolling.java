@@ -455,6 +455,32 @@ public final class SmoothScrolling {
     }
 
     // ------------------------------------------------------------------
+    // UIL ImageViewAware maxWidth / maxHeight without NoSuchFieldException (Lh5/b;.h)
+    // ------------------------------------------------------------------
+
+    public static int resolveImageViewMaxDimension(Object target, String fieldName) {
+        if (!(target instanceof ImageView) || fieldName == null) return 0;
+        try {
+            ImageView iv = (ImageView) target;
+            int value;
+            if ("mMaxWidth".equals(fieldName)) {
+                value = iv.getMaxWidth();
+            } else if ("mMaxHeight".equals(fieldName)) {
+                value = iv.getMaxHeight();
+            } else {
+                return 0;
+            }
+            return normalizeMaxDimension(value);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    static int normalizeMaxDimension(int value) {
+        return (value > 0 && value < Integer.MAX_VALUE) ? value : 0;
+    }
+
+    // ------------------------------------------------------------------
     // Offscreen ViewPager tab AutoPlay guard (Lx8/f0;.m()V)
     // ------------------------------------------------------------------
 

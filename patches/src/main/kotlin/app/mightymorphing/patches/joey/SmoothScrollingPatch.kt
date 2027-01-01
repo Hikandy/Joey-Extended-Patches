@@ -233,6 +233,13 @@ private object ExoPlayerInitFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
+private object ImageViewAwareMaxFieldFingerprint : Fingerprint(
+    definingClass = "Lh5/b;",
+    name = "h",
+    returnType = "I",
+    parameters = listOf("Ljava/lang/Object;", "Ljava/lang/String;"),
+)
+
 /**
  * Smooth-scrolling hooks for 120 Hz feeds and comments: UIL RAM caching, decode priority/pool,
  * cache fade-in skip, TextureView readback skip, deferred drag autoplay, mark-as-read batching,
@@ -609,5 +616,17 @@ internal val smoothScrollingHooksPatch = bytecodePatch {
                 "invoke-static {v$reg}, $SMOOTH->configureExoPlayerBuilder(Ljava/lang/Object;)V",
             )
         }
+
+        // 19. Replace UIL ImageViewAware.getImageViewFieldValue (Lh5/b;.h) broken mMaxWidth/mMaxHeight reflection
+        // with public ImageView.getMaxWidth()/getMaxHeight() so unmeasured ImageViews don't throw & log on UI thread.
+        writeBody(
+            ImageViewAwareMaxFieldFingerprint.method,
+            3,
+            """
+            invoke-static {p0, p1}, $SMOOTH->resolveImageViewMaxDimension(Ljava/lang/Object;Ljava/lang/String;)I
+            move-result v0
+            return v0
+            """,
+        )
     }
 }

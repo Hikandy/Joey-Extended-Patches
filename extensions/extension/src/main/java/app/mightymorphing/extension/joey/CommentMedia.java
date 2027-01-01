@@ -3348,7 +3348,9 @@ public final class CommentMedia {
                 frame.recycle();
                 break;
             }
-            frames.add(scaleFrame(frame, targetH));
+            Bitmap scaled = scaleFrame(frame, targetH);
+            SmoothScrolling.prepareDecodedBitmap(scaled);
+            frames.add(scaled);
             if (step == 0) break;
         }
         if (frames.isEmpty()) return null;
@@ -3439,7 +3441,7 @@ public final class CommentMedia {
         int limit = Math.max(targetH * (animated ? 2 : 4), 1);
         if (Build.VERSION.SDK_INT >= 28) {
             ImageDecoder.Source source = ImageDecoder.createSource(ByteBuffer.wrap(bytes));
-            return ImageDecoder.decodeDrawable(source, (decoder, info, src) -> {
+            Drawable decoded = ImageDecoder.decodeDrawable(source, (decoder, info, src) -> {
                 int h = info.getSize().getHeight();
                 int w = info.getSize().getWidth();
                 NATIVE_WIDTH.put(url, w);
@@ -3447,6 +3449,10 @@ public final class CommentMedia {
                     decoder.setTargetSize(Math.max(1, Math.round((float) w * limit / h)), limit);
                 }
             });
+            if (decoded instanceof BitmapDrawable) {
+                SmoothScrolling.prepareDecodedBitmap(((BitmapDrawable) decoded).getBitmap());
+            }
+            return decoded;
         }
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
@@ -3456,7 +3462,9 @@ public final class CommentMedia {
         opts.inSampleSize = 1;
         while (bounds.outHeight / (opts.inSampleSize * 2) >= limit) opts.inSampleSize *= 2;
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-        return bitmap == null ? null : new BitmapDrawable(Resources.getSystem(), bitmap);
+        if (bitmap == null) return null;
+        SmoothScrolling.prepareDecodedBitmap(bitmap);
+        return new BitmapDrawable(Resources.getSystem(), bitmap);
     }
 
     // endregion

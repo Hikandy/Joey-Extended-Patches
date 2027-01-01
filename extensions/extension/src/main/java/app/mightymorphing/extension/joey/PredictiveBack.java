@@ -169,26 +169,33 @@ public final class PredictiveBack {
     }
 
     private static volatile int sTurboOpenAnimId = -1;
+    private static volatile int sTurboHoldAnimId = -1;
 
     /**
      * Replaces Joey's legacy {@code overridePendingTransition(enter, 0)} / {@code (0, exit)}
      * calls on opaque standard screens so Android's native cross-activity open/close and
      * Predictive Back Shell transitions run cleanly without cuts or post-commit clobbering.
-     * When Turbo fast-open is enabled, uses the snappy 95 ms {@code morphe_turbo_open} glide
-     * on activity open while leaving close/back transitions untouched for native Predictive Back.
+     * When Turbo fast-open is enabled, uses the snappy 180 ms {@code morphe_turbo_open} glide
+     * paired with {@code morphe_turbo_hold} so the outgoing feed stays visible underneath.
      */
     public static void applyActivityTransition(Activity activity, int enterAnim, int exitAnim) {
         if (enterAnim != 0 && exitAnim == 0 && activity != null) {
             try {
                 if (TurboLoader.isEnabled(activity) && TurboLoader.isFastOpenEnabled(activity)) {
-                    int animId = sTurboOpenAnimId;
-                    if (animId < 0) {
-                        animId = activity.getResources().getIdentifier(
+                    int openId = sTurboOpenAnimId;
+                    if (openId < 0) {
+                        openId = activity.getResources().getIdentifier(
                                 "morphe_turbo_open", "anim", activity.getPackageName());
-                        sTurboOpenAnimId = animId;
+                        sTurboOpenAnimId = openId;
                     }
-                    if (animId != 0) {
-                        activity.overridePendingTransition(animId, 0);
+                    int holdId = sTurboHoldAnimId;
+                    if (holdId < 0) {
+                        holdId = activity.getResources().getIdentifier(
+                                "morphe_turbo_hold", "anim", activity.getPackageName());
+                        sTurboHoldAnimId = holdId;
+                    }
+                    if (openId != 0) {
+                        activity.overridePendingTransition(openId, Math.max(0, holdId));
                     }
                 }
             } catch (Throwable ignored) {

@@ -173,9 +173,20 @@ private val turboLoadingResources = resourcePatch {
             <set xmlns:android="http://schemas.android.com/apk/res/android"
                 android:shareInterpolator="true"
                 android:interpolator="@android:interpolator/fast_out_slow_in"
-                android:duration="95">
-                <translate android:fromXDelta="4%" android:toXDelta="0%" />
-                <alpha android:fromAlpha="0.0" android:toAlpha="1.0" android:duration="75" />
+                android:duration="180">
+                <translate android:fromXDelta="8%" android:toXDelta="0%" />
+                <alpha android:fromAlpha="0.0" android:toAlpha="1.0" android:duration="140" />
+            </set>
+            """.trimIndent() + "\n",
+        )
+        anim.resolve("morphe_turbo_hold.xml").writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <set xmlns:android="http://schemas.android.com/apk/res/android"
+                android:shareInterpolator="true"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:duration="180">
+                <translate android:fromXDelta="0%" android:toXDelta="-3%" />
             </set>
             """.trimIndent() + "\n",
         )
@@ -189,9 +200,9 @@ val turboLoadingPatch = bytecodePatch(
         "8-thread parallel loader & morechildren pool, HTTP/2 + larger OkHttp3 pools + shared IPv4-first DNS cache " +
         "with TLS pre-warming, zero JRAW pacing sleeps when quota is healthy, 0 ms comment start delay, " +
         "ACTION_DOWN + submission-open urgent prefetch, background Jackson JsonNode pre-parsing, " +
-        "page-1 & next-page feed cache + scoped mutation invalidation, 7-tab ViewPager retention, " +
+        "page-1 & next-page feed cache + scoped mutation invalidation, 5-tab ViewPager retention, " +
         "comment GIF pre-warming during thread prefetch, 18-post pagination, 250 ms ExoPlayer fast-start, " +
-        "and optional 95 ms snappy screen open animation. Toggleable in Morphe Settings - Performance.",
+        "and optional 180 ms snappy screen open animation (off by default). Toggleable in Morphe Settings - Performance.",
 ) {
     compatibleWith(JOEY)
     dependsOn(problemReportPatch, turboLoadingResources)

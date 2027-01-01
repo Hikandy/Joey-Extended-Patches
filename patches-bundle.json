@@ -1,7 +1,7 @@
 {
-  "created_at": "2027-01-01T09:17:20",
-  "description": "## 2.2.22 — Joey Extended Patches\n\nLive-profiled 120 Hz smoothness & GC churn fixes (13,961 real-device frames):\n* **Legacy SwipeBack layer bypass:** Disables 2014 `SwipeBack.J` permanent full-screen `LAYER_TYPE_HARDWARE` FBOs and `BuildLayerFrameLayout$b.run()` `buildLayer()` stalls.\n* **Feed video & tab smoothness:** Guards offscreen `ViewPager` tabs from fighting over AutoPlay, lowers `HomeActivity` `offscreenPageLimit` from 3 → 2 (5 warm tabs), raises idle autoplay debounce to 260 ms, pauses active feed video during flings / >72 dp drags, and shares a single `morphe-exo-playback` thread across ExoPlayers.\n* **Bitmap GC & upload fixes:** Adds native `inScaled`/`inDensity`/`inTargetDensity` downscaling in UIL `Le5/a;.a` to slash Java LOS bitmap churn, raises `prepareToDraw()` limit to 16 MP (<=4096 px), and pre-uploads decoded comment posters/video frames.\n* **Per-bind & scroll fast paths:** Coalesces/throttles feed preload (`|dy| > 140`) with 2 s cached layout settings, caches `PostLayout` row views & `CardView` chrome while guarding relayout calls, adds `O(1)` `ModernFonts` `AppliedFit`/reference/metrics caching, and throttles/caches `CommentMedia` scroll prefetch.",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.22/patches-2.2.22.mpp",
+  "created_at": "2027-01-01T11:28:02",
+  "description": "## 2.2.23 — Joey Extended Patches\n\n* **Stopped UIL `ImageViewAware` main-thread error spam:** Replaced `Lh5/b;.h` broken `mMaxWidth`/`mMaxHeight` reflection with `ImageView.getMaxWidth()`/`getMaxHeight()`.\n* **Static comment image GPU pre-upload:** Added `SmoothScrolling.prepareDecodedBitmap()` to `CommentMedia.decode()` static images and partial GIF `openingFrames()`.\n* **Native open animations on by default + fixed Snappy open:** Defaulted **Snappy screen open animation** (`turbo_loading_fast_open_v2`) to **OFF** so Android / One UI native open animations run cleanly, and updated the toggle when **ON** to a `180 ms` glide paired with `morphe_turbo_hold` instead of `exitAnim = 0` black cuts.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.23/patches-2.2.23.mpp",
   "signature_download_url": "",
-  "version": "2.2.22"
+  "version": "2.2.23"
 }

@@ -5,6 +5,17 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.23](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.22...v2.2.23) (2027-01-01)
+
+### Bug Fixes & Smoothness
+* **Eliminated UIL 1.9.5 main-thread `NoSuchFieldException` error spam (`SmoothScrollingPatch.kt`, `SmoothScrolling.java`):** Replaced `Lh5/b;.h` (`ImageViewAware`) broken reflection against removed `ImageView.mMaxWidth`/`mMaxHeight` fields with public `ImageView.getMaxWidth()`/`getMaxHeight()`, stopping synchronous exception stack-trace formatting and `Log.e` stalls during image binding while returning accurate max bounds.
+* **Background GPU pre-upload for static inline comment images (`CommentMedia.java`):** Calls `SmoothScrolling.prepareDecodedBitmap()` on API 28+ `ImageDecoder` static `BitmapDrawable`s, pre-API-28 decoded bitmaps, and partial GIF `openingFrames()` to reduce main-thread bitmap upload delays.
+* **Native open animations restored by default & fixed Snappy fast-open (`TurboLoader.java`, `TurboLoadingPatch.kt`, `PredictiveBack.java`, `MorpheSettingsActivity.java`):**
+  * Switched **Snappy screen open animation** (`turbo_loading_fast_open_v2`) to **OFF** by default so Android / One UI's native smooth open animations run out of the box.
+  * When opted back **ON**, bumped `morphe_turbo_open.xml` from `95 ms` / `4%` to `180 ms` / `8%` (still clearly visible even at `0.5x` animation scale) and paired it with a new `morphe_turbo_hold.xml` outgoing parallax hold instead of `exitAnim = 0` black cuts.
+
+---
+
 ## [2.2.22](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.21...v2.2.22) (2027-01-01)
 
 ### Performance & Smoothness (120 Hz Live-Profiled Fixes)

@@ -59,7 +59,7 @@ public final class TurboLoader {
     private static final String PREFS = "mighty_morphing";
     static final String KEY_TURBO_ENABLED = "turbo_loading_enabled";
     static final String KEY_TURBO_PREFETCH = "turbo_loading_prefetch";
-    static final String KEY_TURBO_FAST_OPEN = "turbo_loading_fast_open";
+    static final String KEY_TURBO_FAST_OPEN = "turbo_loading_fast_open_v2";
 
     static final int MAX_CACHE_ENTRIES = 64;
     static final int MAX_TOTAL_CHARS = 12_000_000;
@@ -271,14 +271,14 @@ public final class TurboLoader {
         Boolean cached = sFastOpenEnabled;
         if (cached != null) return cached;
         Context ctx = appContext();
-        return ctx == null || isFastOpenEnabled(ctx);
+        return ctx != null && isFastOpenEnabled(ctx);
     }
 
     public static boolean isFastOpenEnabled(Context context) {
         Boolean cached = sFastOpenEnabled;
         if (cached != null) return cached;
-        if (context == null) return true;
-        boolean value = watchedPrefs(context).getBoolean(KEY_TURBO_FAST_OPEN, true);
+        if (context == null) return false;
+        boolean value = watchedPrefs(context).getBoolean(KEY_TURBO_FAST_OPEN, false);
         sFastOpenEnabled = value;
         return value;
     }
