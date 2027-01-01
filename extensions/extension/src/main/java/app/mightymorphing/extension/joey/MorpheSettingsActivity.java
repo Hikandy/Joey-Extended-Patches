@@ -359,6 +359,10 @@ public final class MorpheSettingsActivity extends Activity {
                     "Draggable button in comments: tap for next top-level comment, long-press for previous",
                     CommentNavigation.isJumpButtonEnabled(activity),
                     (btn, checked) -> CommentNavigation.setJumpButtonEnabled(activity, checked)));
+            navCard.addView(toggleRow(activity, "Instant title & media tap",
+                    "Open posts and media immediately without the double-tap delay; double/triple-tap voting stays active on post info, body, card background, and comments",
+                    CommentNavigation.isInstantTitleMediaTapEnabled(activity),
+                    (btn, checked) -> CommentNavigation.setInstantTitleMediaTapEnabled(activity, checked)));
             column.addView(navCard);
         }
         if (MorpheSettings.mediaEnhancementControls() || MorpheSettings.turboLoadingControls()) {

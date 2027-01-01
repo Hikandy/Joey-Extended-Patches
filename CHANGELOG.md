@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.24](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.23...v2.2.24) (2027-01-01)
+
+### Navigation & Gestures
+* **Split-zone instant title & media tap with gesture voting (`CommentNavigationPatch.kt`, `CommentNavigation.java`, `MorpheSettingsActivity.java`):**
+  * When Joey's double-tap upvote / triple-tap downvote (`PREF_GESTURE_VOTE`) is enabled, single-tapping a post's **title**, **action-bar comment count/icon**, or **media/thumbnail/inline video preview** now opens the post or media **instantly (`0 ms`)** by bypassing `DoubleTripleClickListener`'s ~300 ms wait timer and cancelling any pending double-tap handler callbacks.
+  * Double-tap upvote and triple-tap downvote remain active on **all comments**, on a post card's **info line, self-text preview, action-bar blank space, and card background**, and on the **comment-screen post header**.
+  * Added an **Instant title & media tap** toggle in **Morphe Settings → Navigation & Comments** (enabled by default, active in both Modern UI and Classic Joey).
+
+---
+
 ## [2.2.23](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.22...v2.2.23) (2027-01-01)
 
 ### Bug Fixes & Smoothness
