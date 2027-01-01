@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 public final class ImageMetadata {
     private static final int TAG_META = 0x4d4f004b;
     private static final int TAG_BADGE = 0x4d4f004c;
+    private static final int TAG_EXO_URI = 0x4d4f004d;
 
     private static volatile ThreadPoolExecutor sWorker;
     private static volatile Class<?> sSsivClass;
@@ -62,7 +63,10 @@ public final class ImageMetadata {
     private static Field fExoView;
     private static Field fExoPlayer;
     private static Field fExoUri;
-    private static Field fExoIsGif;
+    private static Field fExoListeners;
+    private static volatile Class<?> sPhotoFragClass;
+    private static Field fPhotoFragOrigUrl;
+    private static Field fPhotoFragCleanUrl;
     private static volatile Class<?> sExoPlayerClass;
     private static Method mExoDuration;
     private static Method mExoVideoSize;
@@ -335,6 +339,21 @@ public final class ImageMetadata {
         });
     }
 
+    /** Hooked at index 0 of Lab/c;.e1(ZLandroid/net/Uri;Z)V. */
+    public static void onExoPrepare(Object exoController, Uri uri) {
+        if (exoController == null) return;
+        try {
+            ensureExoFields(exoController.getClass());
+            Object viewObj = fExoView.get(exoController);
+            if (!(viewObj instanceof View)) return;
+            View exoView = (View) viewObj;
+            Activity activity = unwrapActivity(exoView.getContext());
+            if (!isViewerActivity(activity)) return;
+            exoView.setTag(TAG_EXO_URI, uri);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Hooked at index 0 of Lab/c;.h0(ZI)V (onPlayerStateChanged). */
     public static void onExoStateChanged(Object exoController, int playbackState) {
         if (exoController == null || playbackState != 3) return; // 3 == Player.STATE_READY
@@ -364,14 +383,14 @@ public final class ImageMetadata {
 
             Uri uri = null;
             Object uriObj = fExoUri.get(exoController);
-            if (uriObj instanceof Uri) uri = (Uri) uriObj;
-            String url = uri != null ? uri.toString() : null;
-
-            boolean isGif = false;
-            try {
-                isGif = fExoIsGif.getBoolean(exoController);
-            } catch (Throwable ignored) {
+            if (uriObj instanceof Uri) {
+                uri = (Uri) uriObj;
+            } else {
+                Object tagged = exoView.getTag(TAG_EXO_URI);
+                if (tagged instanceof Uri) uri = (Uri) tagged;
             }
+            String streamUrl = uri != null ? uri.toString() : null;
+            String originalUrl = resolveViewerOriginalUrl(exoController, activity);
 
             long durationMs = -1L;
             try {
@@ -479,18 +498,17 @@ public final class ImageMetadata {
                 }
             }
 
+            boolean hasAudioTrack = audioFmt != null;
+            boolean isGif = isExoGif(hasAudioTrack, originalUrl, streamUrl);
+
             File localFile = null;
             long fileBytes = -1L;
             boolean estimated = false;
-            if (uri != null && "file".equalsIgnoreCase(uri.getScheme())) {
-                String path = uri.getPath();
-                if (path != null && !path.isEmpty()) {
-                    File f = new File(path);
-                    if (f.isFile()) {
-                        localFile = f;
-                        long len = f.length();
-                        if (len > 0L) fileBytes = len;
-                    }
+            if (uri != null && ("file".equalsIgnoreCase(uri.getScheme()) || uri.getScheme() == null)) {
+                localFile = resolveLocalMediaFile(uri.getPath());
+                if (localFile != null) {
+                    long len = localFile.length();
+                    if (len > 0L) fileBytes = len;
                 }
             }
             if (fileBytes < 0L && durationMs > 0L) {
@@ -502,9 +520,17 @@ public final class ImageMetadata {
                 }
             }
 
+            String url;
+            if (isHttpUrl(originalUrl)
+                    && (!isHttpUrl(streamUrl) || (isGif && isGifLikeUrl(originalUrl) && !isGifLikeUrl(streamUrl)))) {
+                url = originalUrl;
+            } else {
+                url = isHttpUrl(streamUrl) ? streamUrl : (originalUrl != null ? originalUrl : streamUrl);
+            }
+
             String vCodecLabel = formatVideoCodec(vSample, vCodecs);
             String aCodecLabel = formatAudioCodec(aSample, aCodecs);
-            String streamType = detectStreamType(url, containerMime, isGif);
+            String streamType = detectStreamType(isHttpUrl(streamUrl) ? streamUrl : url, containerMime, isGif);
             String shortTag = isGif ? "GIF" : (vCodecLabel != null && !vCodecLabel.isEmpty() ? vCodecLabel : streamType);
 
             MetaEntry entry = new MetaEntry(isGif ? MetaEntry.KIND_GIF : MetaEntry.KIND_VIDEO,
@@ -925,9 +951,50 @@ public final class ImageMetadata {
             fExoView = declaredField(type, "i");
             fExoPlayer = declaredField(type, "j");
             fExoUri = declaredField(type, "E");
-            fExoIsGif = declaredField(type, "D");
+            fExoListeners = declaredField(type, "B");
             sExoCtrlClass = type;
         }
+    }
+
+    private static void ensurePhotoFragFields(Class<?> type) throws NoSuchFieldException {
+        if (sPhotoFragClass == type) return;
+        synchronized (ImageMetadata.class) {
+            if (sPhotoFragClass == type) return;
+            fPhotoFragOrigUrl = declaredField(type, "C");
+            fPhotoFragCleanUrl = declaredField(type, "A");
+            sPhotoFragClass = type;
+        }
+    }
+
+    private static String resolveViewerOriginalUrl(Object exoController, Activity activity) {
+        try {
+            Object listeners = fExoListeners.get(exoController);
+            if (listeners instanceof Iterable<?>) {
+                for (Object item : (Iterable<?>) listeners) {
+                    if (item == null) continue;
+                    if ("ja.v".equals(item.getClass().getName())) {
+                        ensurePhotoFragFields(item.getClass());
+                        Object origObj = fPhotoFragOrigUrl.get(item);
+                        if (origObj instanceof String && isHttpUrl((String) origObj)) {
+                            return (String) origObj;
+                        }
+                        Object cleanObj = fPhotoFragCleanUrl.get(item);
+                        if (cleanObj instanceof String && isHttpUrl((String) cleanObj)) {
+                            return (String) cleanObj;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (activity != null && !isAlbumActivity(activity) && activity.getIntent() != null) {
+                String intentUrl = activity.getIntent().getStringExtra("url");
+                if (isHttpUrl(intentUrl)) return intentUrl;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static void ensureExoPlayerMethods(Class<?> type) throws NoSuchMethodException {
@@ -1461,6 +1528,92 @@ public final class ImageMetadata {
         if (w <= 0 || h <= 0) return "";
         String ar = formatAspectRatio(w, h);
         return w + " \u00D7 " + h + (ar.isEmpty() ? "" : " (" + ar + ")");
+    }
+
+    static boolean isHttpUrl(String url) {
+        if (url == null) return false;
+        String s = url.trim().toLowerCase(Locale.US);
+        return s.startsWith("http://") || s.startsWith("https://");
+    }
+
+    static File resolveLocalMediaFile(String pathOrFileUri) {
+        if (pathOrFileUri == null) return null;
+        String path = pathOrFileUri.trim();
+        if (path.isEmpty()) return null;
+        if (path.regionMatches(true, 0, "file://", 0, 7)) {
+            path = path.substring(7);
+        }
+        if (!path.startsWith("/")) return null;
+        File f = new File(path);
+        return f.isFile() ? f : null;
+    }
+
+    static boolean isExoGif(boolean hasAudioTrack, String originalUrl, String streamUrl) {
+        if (hasAudioTrack) return false;
+        return isGifLikeUrl(originalUrl) || isGifLikeUrl(streamUrl);
+    }
+
+    static boolean isGifLikeUrl(String url) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        int hash = trimmed.indexOf('#');
+        if (hash >= 0) trimmed = trimmed.substring(0, hash);
+        String base;
+        String query;
+        int q = trimmed.indexOf('?');
+        if (q >= 0) {
+            base = trimmed.substring(0, q).toLowerCase(Locale.US);
+            query = trimmed.substring(q + 1).toLowerCase(Locale.US);
+        } else {
+            base = trimmed.toLowerCase(Locale.US);
+            query = "";
+        }
+
+        String host = extractHost(base);
+        if (hostMatches(host, "v.redd.it")
+                || hostMatches(host, "watch.redd.it")
+                || hostMatches(host, "redgifs.com")
+                || hostMatches(host, "streamable.com")
+                || hostMatches(host, "youtube.com")
+                || hostMatches(host, "youtu.be")) {
+            return false;
+        }
+        if (base.endsWith(".gif") || base.endsWith(".gifv")) {
+            return true;
+        }
+        if ((query.contains("format=mp4") || query.contains("fm=mp4"))
+                && (hostMatches(host, "redd.it") || hostMatches(host, "redditmedia.com"))) {
+            return true;
+        }
+        if (hostMatches(host, "giphy.com") || hostMatches(host, "tenor.com")) {
+            return true;
+        }
+        return false;
+    }
+
+    private static String extractHost(String lowerUrlWithoutQuery) {
+        try {
+            URI uri = URI.create(lowerUrlWithoutQuery);
+            String host = uri.getHost();
+            if (host != null && !host.isEmpty()) return host.toLowerCase(Locale.US);
+        } catch (Throwable ignored) {
+        }
+        int schemeEnd = lowerUrlWithoutQuery.indexOf("://");
+        if (schemeEnd < 0) return null;
+        int start = schemeEnd + 3;
+        int slash = lowerUrlWithoutQuery.indexOf('/', start);
+        String authority = slash >= 0 ? lowerUrlWithoutQuery.substring(start, slash) : lowerUrlWithoutQuery.substring(start);
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) authority = authority.substring(at + 1);
+        int colon = authority.indexOf(':');
+        if (colon >= 0) authority = authority.substring(0, colon);
+        return authority.isEmpty() ? null : authority.toLowerCase(Locale.US);
+    }
+
+    private static boolean hostMatches(String host, String domain) {
+        if (host == null || domain == null) return false;
+        return host.equals(domain) || host.endsWith("." + domain);
     }
 
     static String detectStreamType(String url, String containerMime, boolean isGif) {

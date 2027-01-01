@@ -5,6 +5,16 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.20](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.19...v2.2.20) (2027-01-01)
+
+### Bug Fixes
+* **Fixed media info pill showing all videos as GIF (`ImageMetadata.java`, `MediaPatch.kt`):**
+  * **Stopped reading `Lab/c;.D:Z` as `isGif`:** That field is Joey's `RedditVideoCacheGuy` cache-enabled flag (`true` for almost every video URL except `watch.redd.it` or failed cache entries), which forced videos to show `GIF` instead of their codec (`H.264`, `HEVC`, `VP9`, `AV1`, `DASH`, `HLS`) and opened **GIF details** without Frame rate, Video stream, or Audio stream rows.
+  * **Accurate audio/URL-based GIF vs video detection:** Classifies ExoPlayer media as a GIF only when it has no audio track and the original or stream URL is GIF-like (`.gif`, `.gifv`, Reddit `format=mp4`/`fm=mp4`, Giphy, Tenor). Dedicated video hosts (`v.redd.it`, `watch.redd.it`, `redgifs.com`, `streamable.com`, YouTube) always display as videos even when muted.
+  * **Fixed pre-downloaded local MP4 URI & file size resolution:** Hooks `ExoPrepareMediaFingerprint` (`Lab/c;.e1`) to tag the prepared URI (including bare absolute paths when Joey skips assigning `Lab/c;.E`), restores the viewer's original URL from `PhotoViewerFragment` (`ja.v`), and resolves local file size reliably.
+
+---
+
 ## [2.2.19](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.18...v2.2.19) (2026-12-31)
 
 ### New Features

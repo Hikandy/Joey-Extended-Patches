@@ -216,6 +216,13 @@ internal val mediaHooksPatch = bytecodePatch {
         )
 
         // Video metadata badge hooks on Joey's ExoPlayer controller (ab.c) — scoped to viewers.
+        ExoPrepareMediaFingerprint.method.insertAt(
+            0,
+            """
+            invoke-static {p0, p2}, $IMAGE_METADATA->onExoPrepare(Ljava/lang/Object;Landroid/net/Uri;)V
+            """,
+        )
+
         val exoState = Fingerprint(
             definingClass = "Lab/c;",
             name = "h0",

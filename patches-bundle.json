@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-31T17:51:46",
-  "description": "## 2.2.19 — Joey Extended Patches\n\nAdds **Turbo post & comment loading** — maximum speed and minimal loading latency when opening posts and scrolling feeds (prioritizing speed over battery/RAM).\n\n### New Feature in 2.2.19\n* **Turbo post & comment loading** (toggle in Morphe Settings → Performance):\n  * **8-thread parallel loader pool (`x8.j.o`):** Unblocks Joey's single-thread feed & comment loader (OAuth refresh stays serialized).\n  * **HTTP/2 + larger OkHttp3 pools + cached IPv4-first DNS:** Upgrades JRAW, media, and preload clients with 24/20 idle sockets, 128/32 concurrency, 10-min DNS cache, startup pre-resolution, and TLS pre-warming.\n  * **Zero pacing sleeps & faster startup:** Removes JRAW Guava `RateLimiter` delays when quota is healthy, drops the `250 ms` comment start delay, paginates 18 posts ahead, lifts `pcg` preload priority (`1` → `6`), and lowers ExoPlayer `bufferForPlaybackMs` to `250 ms`.\n  * **RAM LRU response cache, coalescing & predictive prefetch:** Caches comments (`120 s`) and next-page feeds (`90 s`), coalesces duplicate in-flight requests, invalidates on pull-to-refresh/mutations/account switches, and rate-limit-budgets prefetching (12 / 30 s, paused when remaining `<= 40`).",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.19/patches-2.2.19.mpp",
+  "created_at": "2027-01-01T08:04:29",
+  "description": "## 2.2.20 — Joey Extended Patches\n\nFixes the media info pill showing all videos as `GIF` and restores full **Video details** (codec, frame rate, audio stream, and local file size).\n\n### Bug Fix in 2.2.20\n* **Accurate video vs GIF detection (`ImageMetadata.java`, `MediaPatch.kt`):** Stops reading Joey's `RedditVideoCacheGuy` cache flag (`Lab/c;.D:Z`) as `isGif`, classifies ExoPlayer media using audio track + original/stream URL rules, and hooks `ExoPrepareMediaFingerprint` (`Lab/c;.e1`) to preserve prepared URIs and local file sizes for pre-downloaded MP4s.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.20/patches-2.2.20.mpp",
   "signature_download_url": "",
-  "version": "2.2.19"
+  "version": "2.2.20"
 }
