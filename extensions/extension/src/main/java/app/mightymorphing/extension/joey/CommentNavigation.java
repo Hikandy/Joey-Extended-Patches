@@ -29,7 +29,6 @@ import android.widget.TableLayout;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
@@ -48,7 +47,6 @@ public final class CommentNavigation {
     private static final String PREFS = "mighty_morphing";
     static final String KEY_COLLAPSE_TO_ROOT = "collapse_to_root_enabled";
     static final String KEY_JUMP_BUTTON = "comment_jump_button_enabled";
-    static final String KEY_INSTANT_TITLE_MEDIA_TAP = "instant_title_media_tap";
     static final String KEY_JUMP_X_RATIO = "comment_jump_btn_x";
     static final String KEY_JUMP_Y_RATIO = "comment_jump_btn_y";
 
@@ -63,7 +61,6 @@ public final class CommentNavigation {
 
     private static volatile Boolean sCollapseEnabled;
     private static volatile Boolean sJumpEnabled;
-    private static volatile Boolean sInstantTitleMediaTap;
 
     private static final WeakHashMap<Object, WeakReference<View>> JUMP_BUTTONS = new WeakHashMap<>();
 
@@ -103,25 +100,6 @@ public final class CommentNavigation {
     private static volatile Field sFragLmField;
     private static volatile Method sFragGetViewMethod;
     private static volatile Method sFragGetActivityMethod;
-
-    private static volatile boolean sPostTapReflectionDone;
-    private static volatile Field sCardSubField;
-    private static volatile Field sCardActivityField;
-    private static volatile Field sCardScreenField;
-    private static volatile Field sCardHolderField;
-    private static volatile Field sCardLongClickField;
-    private static volatile Field sCardPostClickField;
-    private static volatile Field sCardMediaClickField;
-    private static volatile Constructor<?> sInstantPostClickCtor;
-    private static volatile Constructor<?> sInstantMediaClickCtor;
-    private static volatile Field sHolderTitleField;
-    private static volatile Field sHolderCommentsTextField;
-    private static volatile Field sHolderCommentsIconField;
-    private static volatile Method sIsCommentScreenMethod;
-    private static volatile Method sIsSelfPostMethod;
-    private static volatile Method sGesturePrefsGetMethod;
-    private static volatile Method sGestureVoteEnabledMethod;
-    private static volatile Method sDoubleTapHandlerMethod;
 
     private CommentNavigation() {
     }
@@ -291,39 +269,6 @@ public final class CommentNavigation {
             prefs(context).edit().putBoolean(KEY_JUMP_BUTTON, enabled).apply();
         } catch (Throwable ignored) {
         }
-    }
-
-    public static boolean isInstantTitleMediaTapEnabled(Context context) {
-        Boolean cached = sInstantTitleMediaTap;
-        if (cached != null) return cached;
-        try {
-            Context target = context != null ? context : ModernUi.getContext();
-            if (target == null) return true;
-            boolean val = prefs(target).getBoolean(KEY_INSTANT_TITLE_MEDIA_TAP, true);
-            sInstantTitleMediaTap = val;
-            return val;
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
-    public static void setInstantTitleMediaTapEnabled(Context context, boolean enabled) {
-        sInstantTitleMediaTap = enabled;
-        if (context == null) return;
-        try {
-            prefs(context).edit().putBoolean(KEY_INSTANT_TITLE_MEDIA_TAP, enabled).apply();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    static boolean shouldInstantOpenMedia(boolean splitZoneSettingOn, boolean gestureVoteOn,
-                                          boolean isSelfPost, boolean isCommentScreen) {
-        return splitZoneSettingOn && gestureVoteOn && !(isSelfPost && isCommentScreen);
-    }
-
-    static boolean shouldInstantOpenTitle(boolean splitZoneSettingOn, boolean gestureVoteOn,
-                                          boolean isCommentScreen) {
-        return splitZoneSettingOn && gestureVoteOn && !isCommentScreen;
     }
 
     private static SharedPreferences prefs(Context context) {
@@ -1078,208 +1023,6 @@ public final class CommentNavigation {
             } catch (Throwable ignored) {
             }
             sFragFieldsDone = true;
-        }
-    }
-
-    // ---- Part C: Split-zone instant title & media tap with gesture voting ----
-
-    public static void preparePostTapZones(Object cardBinder) {
-        if (cardBinder == null) return;
-        try {
-            ensurePostTapReflection(cardBinder.getClass().getClassLoader());
-            if (sCardMediaClickField == null || sInstantMediaClickCtor == null
-                    || sCardSubField == null || sCardScreenField == null) {
-                return;
-            }
-            Object origQ = sCardMediaClickField.get(cardBinder);
-            if (!(origQ instanceof View.OnClickListener) || origQ instanceof SplitZoneMediaClickListener) {
-                return;
-            }
-            Object submission = sCardSubField.get(cardBinder);
-            Object screenType = sCardScreenField.get(cardBinder);
-            boolean isSelfPost = sIsSelfPostMethod != null && submission != null
-                    && Boolean.TRUE.equals(sIsSelfPostMethod.invoke(submission));
-            boolean isCommentScreen = sIsCommentScreenMethod != null && screenType != null
-                    && Boolean.TRUE.equals(sIsCommentScreenMethod.invoke(null, screenType));
-            View.OnClickListener instantMedia =
-                    (View.OnClickListener) sInstantMediaClickCtor.newInstance(cardBinder);
-            sCardMediaClickField.set(cardBinder, new SplitZoneMediaClickListener(
-                    (View.OnClickListener) origQ, instantMedia, isSelfPost, isCommentScreen));
-        } catch (Throwable ignored) {
-        }
-    }
-
-    public static void applyPostTapZones(Object cardBinder) {
-        if (cardBinder == null) return;
-        try {
-            ensurePostTapReflection(cardBinder.getClass().getClassLoader());
-            if (sCardHolderField == null || sHolderTitleField == null) return;
-            Object holder = sCardHolderField.get(cardBinder);
-            if (holder == null) return;
-            View titleView = (View) sHolderTitleField.get(holder);
-            View commentsText = sHolderCommentsTextField != null
-                    ? (View) sHolderCommentsTextField.get(holder) : null;
-            View commentsIcon = sHolderCommentsIconField != null
-                    ? (View) sHolderCommentsIconField.get(holder) : null;
-            Object screenType = sCardScreenField != null ? sCardScreenField.get(cardBinder) : null;
-            boolean isCommentScreen = sIsCommentScreenMethod != null && screenType != null
-                    && Boolean.TRUE.equals(sIsCommentScreenMethod.invoke(null, screenType));
-            Object origOObj = sCardPostClickField != null ? sCardPostClickField.get(cardBinder) : null;
-            View.OnClickListener origO = origOObj instanceof View.OnClickListener
-                    ? (View.OnClickListener) origOObj : null;
-            Object longObj = sCardLongClickField != null ? sCardLongClickField.get(cardBinder) : null;
-            View.OnLongClickListener longClick = longObj instanceof View.OnLongClickListener
-                    ? (View.OnLongClickListener) longObj : null;
-
-            if (!isCommentScreen && isJoeyGestureVoteEnabled() && origO != null
-                    && sInstantPostClickCtor != null) {
-                View.OnClickListener instantPost =
-                        (View.OnClickListener) sInstantPostClickCtor.newInstance(cardBinder);
-                SplitZoneTitleClickListener titleClick =
-                        new SplitZoneTitleClickListener(origO, instantPost, false);
-                if (titleView != null) {
-                    titleView.setOnClickListener(titleClick);
-                    if (longClick != null) {
-                        titleView.setOnLongClickListener(longClick);
-                    }
-                }
-                if (commentsText != null) {
-                    commentsText.setOnClickListener(titleClick);
-                }
-                if (commentsIcon != null) {
-                    commentsIcon.setOnClickListener(titleClick);
-                }
-            } else {
-                if (titleView != null) {
-                    titleView.setOnClickListener(null);
-                    titleView.setOnLongClickListener(null);
-                    titleView.setClickable(false);
-                    titleView.setLongClickable(false);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static boolean isJoeyGestureVoteEnabled() {
-        try {
-            if (sGesturePrefsGetMethod == null || sGestureVoteEnabledMethod == null) return false;
-            Object gesturePrefs = sGesturePrefsGetMethod.invoke(null);
-            return gesturePrefs != null && Boolean.TRUE.equals(sGestureVoteEnabledMethod.invoke(gesturePrefs));
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static void cancelPendingDoubleTapCallbacks() {
-        try {
-            if (sDoubleTapHandlerMethod == null) return;
-            Object h = sDoubleTapHandlerMethod.invoke(null);
-            if (h instanceof Handler) {
-                ((Handler) h).removeCallbacksAndMessages(null);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static final class SplitZoneMediaClickListener implements View.OnClickListener {
-        private final View.OnClickListener fallback;
-        private final View.OnClickListener instant;
-        private final boolean selfPost;
-        private final boolean commentScreen;
-
-        SplitZoneMediaClickListener(View.OnClickListener fallback, View.OnClickListener instant,
-                                    boolean selfPost, boolean commentScreen) {
-            this.fallback = fallback;
-            this.instant = instant;
-            this.selfPost = selfPost;
-            this.commentScreen = commentScreen;
-        }
-
-        @Override
-        public void onClick(View v) {
-            Context ctx = v != null ? v.getContext() : null;
-            if (shouldInstantOpenMedia(isInstantTitleMediaTapEnabled(ctx),
-                    isJoeyGestureVoteEnabled(), selfPost, commentScreen)) {
-                cancelPendingDoubleTapCallbacks();
-                instant.onClick(v);
-            } else if (fallback != null) {
-                fallback.onClick(v);
-            }
-        }
-    }
-
-    private static final class SplitZoneTitleClickListener implements View.OnClickListener {
-        private final View.OnClickListener fallback;
-        private final View.OnClickListener instant;
-        private final boolean commentScreen;
-
-        SplitZoneTitleClickListener(View.OnClickListener fallback, View.OnClickListener instant,
-                                    boolean commentScreen) {
-            this.fallback = fallback;
-            this.instant = instant;
-            this.commentScreen = commentScreen;
-        }
-
-        @Override
-        public void onClick(View v) {
-            Context ctx = v != null ? v.getContext() : null;
-            if (shouldInstantOpenTitle(isInstantTitleMediaTapEnabled(ctx),
-                    isJoeyGestureVoteEnabled(), commentScreen)) {
-                cancelPendingDoubleTapCallbacks();
-                instant.onClick(v);
-            } else if (fallback != null) {
-                fallback.onClick(v);
-            }
-        }
-    }
-
-    private static void ensurePostTapReflection(ClassLoader cl) {
-        if (sPostTapReflectionDone) return;
-        synchronized (CommentNavigation.class) {
-            if (sPostTapReflectionDone) return;
-            try {
-                ClassLoader loader = cl != null ? cl : CommentNavigation.class.getClassLoader();
-                Class<?> dCls = Class.forName("jc.d", true, loader);
-                sCardSubField = declaredField(dCls, "b");
-                sCardActivityField = declaredField(dCls, "c");
-                sCardScreenField = declaredField(dCls, "e");
-                sCardHolderField = declaredField(dCls, "f");
-                sCardLongClickField = declaredField(dCls, "i");
-                sCardPostClickField = declaredField(dCls, "o");
-                sCardMediaClickField = declaredField(dCls, "q");
-
-                Class<?> dcCls = Class.forName("jc.d$c", true, loader);
-                Constructor<?> postCtor = dcCls.getDeclaredConstructor(dCls);
-                postCtor.setAccessible(true);
-                sInstantPostClickCtor = postCtor;
-
-                Class<?> dgCls = Class.forName("jc.d$g", true, loader);
-                Constructor<?> mediaCtor = dgCls.getDeclaredConstructor(dCls);
-                mediaCtor.setAccessible(true);
-                sInstantMediaClickCtor = mediaCtor;
-
-                Class<?> holderCls = Class.forName("x8.f0", true, loader);
-                sHolderTitleField = declaredField(holderCls, "b");
-                sHolderCommentsTextField = declaredField(holderCls, "f");
-                sHolderCommentsIconField = declaredField(holderCls, "n");
-
-                Class<?> screenCls = Class.forName("jc.l", true, loader);
-                sIsCommentScreenMethod = screenCls.getDeclaredMethod("b", screenCls);
-                sIsCommentScreenMethod.setAccessible(true);
-
-                Class<?> subCls = Class.forName("net.dean.jraw.models.Submission", true, loader);
-                sIsSelfPostMethod = subCls.getMethod("k0");
-
-                Class<?> gestureCls = Class.forName("mb.g", true, loader);
-                sGesturePrefsGetMethod = gestureCls.getMethod("c");
-                sGestureVoteEnabledMethod = gestureCls.getMethod("f");
-
-                Class<?> dblCls = Class.forName("pc.a", true, loader);
-                sDoubleTapHandlerMethod = dblCls.getMethod("a");
-            } catch (Throwable ignored) {
-            }
-            sPostTapReflectionDone = true;
         }
     }
 

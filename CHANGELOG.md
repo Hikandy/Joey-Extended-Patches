@@ -5,6 +5,14 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.25](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.24...v2.2.25) (2027-01-01)
+
+### Removed
+* **Reverted split-zone instant title & media tap (`CommentNavigationPatch.kt`, `CommentNavigation.java`, `MorpheSettingsActivity.java`):**
+  * Removed the `v2.2.24` `Ljc/d;.u(Z)V` split-zone click hooks and the **Instant title & media tap** toggle from **Morphe Settings → Navigation & Comments**, restoring exact `v2.2.23` gesture behavior.
+
+---
+
 ## [2.2.24](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.23...v2.2.24) (2027-01-01)
 
 ### Navigation & Gestures

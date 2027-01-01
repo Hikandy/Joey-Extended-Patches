@@ -62,13 +62,6 @@ private object CommentNavLoadCompleteFingerprint : Fingerprint(
     parameters = emptyList(),
 )
 
-private object SubmissionCardBindFingerprint : Fingerprint(
-    definingClass = "Ljc/d;",
-    name = "u",
-    returnType = "V",
-    parameters = listOf("Z"),
-)
-
 /**
  * Apollo-style Collapse-to-Root (comment overflow sheet tile + ancestor arrow long-press)
  * and draggable floating comment jump button (tap = next root, long-press = previous root).
@@ -114,17 +107,6 @@ internal val commentNavigationHooksPatch = bytecodePatch {
         loadComplete.insertAt(
             q0Idx + 1,
             "invoke-static {v$fragReg}, $COMMENT_NAV->onCommentsUpdated(Ljava/lang/Object;)V",
-        )
-
-        // 5. Ljc/d;.u(Z): split-zone instant title & media tap when gesture voting is enabled.
-        val cardBind = SubmissionCardBindFingerprint.method
-        cardBind.insertAt(
-            cardBind.instructions.lastIndex,
-            "invoke-static {p0}, $COMMENT_NAV->applyPostTapZones(Ljava/lang/Object;)V",
-        )
-        cardBind.insertAt(
-            0,
-            "invoke-static {p0}, $COMMENT_NAV->preparePostTapZones(Ljava/lang/Object;)V",
         )
     }
 }
