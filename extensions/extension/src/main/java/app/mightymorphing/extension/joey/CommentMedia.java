@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
@@ -129,7 +130,14 @@ public final class CommentMedia {
     private static final int MAX_INITIAL_MEDIA_SEEDS = 16;
     private static final int MAX_SCROLL_MEDIA_SEEDS = 12;
     private static final int MAX_QUEUED_PREFETCH = 24;
+    private static final long PREFETCH_THROTTLE_MS = 48L;
     private static final WeakHashMap<View, Integer> PREFETCH_LAST_END = new WeakHashMap<>();
+    private static final WeakHashMap<View, Long> PREFETCH_LAST_CHECK_MS = new WeakHashMap<>();
+    private static final ThreadLocal<Rect> SCRATCH_VISIBLE_RECT = new ThreadLocal<>();
+    private static volatile Method sRvGetAdapterM;
+    private static volatile Method sRvGetLmM;
+    private static volatile Method sLmFindLastM;
+    private static volatile Method sLmFindFirstM;
     private static final Map<String, Boolean> PREFETCHED_URLS = lruBoolMap(256);
     private static final AtomicInteger QUEUED_PREFETCH = new AtomicInteger();
     private static final ConcurrentHashMap<String, InFlightFetch> IN_FLIGHT = new ConcurrentHashMap<>();
@@ -289,7 +297,9 @@ public final class CommentMedia {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = 1;
             while (bounds.outHeight / (opts.inSampleSize * 2) >= limit) opts.inSampleSize *= 2;
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            SmoothScrolling.prepareDecodedBitmap(bmp);
+            return bmp;
         } catch (Throwable ignored) {
             return null;
         }
@@ -1116,7 +1126,10 @@ public final class CommentMedia {
         try {
             retriever.setDataSource(local.getAbsolutePath());
             Bitmap frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            if (frame != null) Log.i(TAG, "video frame " + frame.getWidth() + "x" + frame.getHeight());
+            if (frame != null) {
+                SmoothScrolling.prepareDecodedBitmap(frame);
+                Log.i(TAG, "video frame " + frame.getWidth() + "x" + frame.getHeight());
+            }
             return frame;
         } catch (Throwable t) {
             Log.i(TAG, "video frame failed " + t.getClass().getSimpleName());
@@ -2561,11 +2574,22 @@ public final class CommentMedia {
     public static void prefetchFromRecycler(View rv) {
         if (rv == null) return;
         try {
+            long now = SystemClock.uptimeMillis();
+            synchronized (PREFETCH_LAST_CHECK_MS) {
+                Long last = PREFETCH_LAST_CHECK_MS.get(rv);
+                if (last != null && (now - last) < PREFETCH_THROTTLE_MS) return;
+                PREFETCH_LAST_CHECK_MS.put(rv, now);
+            }
             if (!MorpheSettings.inlineComments() || !isCommentRvVisible(rv)) return;
             initCacheDir(rv.getContext());
             ensurePrefetchReflection();
             if (sAdapterDataF == null || sN9dCountM == null || sN9dGetM == null) return;
-            Object adapter = rv.getClass().getMethod("getAdapter").invoke(rv);
+            Method getAdapter = sRvGetAdapterM;
+            if (getAdapter == null || getAdapter.getDeclaringClass() != rv.getClass()) {
+                getAdapter = rv.getClass().getMethod("getAdapter");
+                sRvGetAdapterM = getAdapter;
+            }
+            Object adapter = getAdapter.invoke(rv);
             if (adapter == null || !sAdapterDataF.getDeclaringClass().isInstance(adapter)) return;
             Object n9d = sAdapterDataF.get(adapter);
             if (n9d == null) return;
@@ -2941,7 +2965,11 @@ public final class CommentMedia {
         if (rv == null || !rv.isShown() || !rv.isAttachedToWindow() || rv.getWidth() <= 0) return false;
         try {
             int screenW = rv.getResources().getDisplayMetrics().widthPixels;
-            Rect r = new Rect();
+            Rect r = SCRATCH_VISIBLE_RECT.get();
+            if (r == null) {
+                r = new Rect();
+                SCRATCH_VISIBLE_RECT.set(r);
+            }
             if (!rv.getGlobalVisibleRect(r)) return false;
             int overlap = Math.min(screenW, r.right) - Math.max(0, r.left);
             return overlap >= screenW / 2;
@@ -2952,14 +2980,29 @@ public final class CommentMedia {
 
     private static int readLastVisiblePos(View rv) {
         try {
-            Object lm = rv.getClass().getMethod("getLayoutManager").invoke(rv);
+            Method getLm = sRvGetLmM;
+            if (getLm == null || getLm.getDeclaringClass() != rv.getClass()) {
+                getLm = rv.getClass().getMethod("getLayoutManager");
+                sRvGetLmM = getLm;
+            }
+            Object lm = getLm.invoke(rv);
             if (lm == null) return -1;
             try {
-                Object res = lm.getClass().getMethod("findLastVisibleItemPosition").invoke(lm);
+                Method findLast = sLmFindLastM;
+                if (findLast == null || !findLast.getDeclaringClass().isInstance(lm)) {
+                    findLast = lm.getClass().getMethod("findLastVisibleItemPosition");
+                    sLmFindLastM = findLast;
+                }
+                Object res = findLast.invoke(lm);
                 if (res instanceof Integer) return (Integer) res;
             } catch (NoSuchMethodException ignored) {
             }
-            Object first = lm.getClass().getMethod("findFirstVisibleItemPosition").invoke(lm);
+            Method findFirst = sLmFindFirstM;
+            if (findFirst == null || !findFirst.getDeclaringClass().isInstance(lm)) {
+                findFirst = lm.getClass().getMethod("findFirstVisibleItemPosition");
+                sLmFindFirstM = findFirst;
+            }
+            Object first = findFirst.invoke(lm);
             if (first instanceof Integer && (Integer) first >= 0) return (Integer) first + 5;
         } catch (Throwable ignored) {
         }

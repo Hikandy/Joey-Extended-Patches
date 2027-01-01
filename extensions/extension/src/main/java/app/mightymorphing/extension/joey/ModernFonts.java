@@ -88,15 +88,21 @@ public final class ModernFonts {
 
     private static final int SIZE_MIN = 8;
     private static final int SPACING = 0x4d4f0050;
+    private static final int FIT_TAG = 0x4d4f0051;
+    private static final int[] BODY_ROLES = {ROLE_COMMENT, ROLE_ANSWER, ROLE_QUESTION};
 
     private static volatile SharedPreferences sModern;
     private static volatile SharedPreferences sJoey;
+    private static volatile boolean sJoeyWatched;
     private static Field sPrefsField;
     private static Method sJoeyFont;
     private static final ThreadLocal<Boolean> LOADING_CHOICE = new ThreadLocal<>();
     private static volatile Snapshot sSnapshot;
     private static final Map<String, Typeface> FILE_FACES = new HashMap<>();
     private static final TextPaint REFERENCE = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private static final SharedPreferences.OnSharedPreferenceChangeListener JOEY_WATCH = (prefs, key) -> {
+        sSnapshot = null;
+    };
 
     private static Typeface sSystemMedium;
     private static Typeface sSystemCondensed;
@@ -148,6 +154,7 @@ public final class ModernFonts {
                 sJoey = current instanceof SharedPreferences && current != modern
                         ? (SharedPreferences) current
                         : context.getSharedPreferences(JOEY_PREFS, Context.MODE_PRIVATE);
+                watchJoey(sJoey);
             }
             SharedPreferences want = ModernUi.isModernUiEnabled(context) ? modern : sJoey;
             if (current != want) sPrefsField.set(guy, want);
@@ -235,16 +242,30 @@ public final class ModernFonts {
         try {
             Context context = view.getContext();
             if (context == null || !ModernUi.isModernUiEnabled(context)) {
+                view.setTag(FIT_TAG, null);
                 restoreSpacing(view);
                 return;
             }
             Snapshot snapshot = snapshot(context);
             String face = snapshot.face(role);
             if (face == null || !face.startsWith(SYSTEM)) {
+                view.setTag(FIT_TAG, null);
                 restoreSpacing(view);
                 return;
             }
-            matchSpacing(view, joeyReference(context, role));
+            Typeface shown = view.getTypeface();
+            float size = view.getTextSize();
+            Object tag = view.getTag(FIT_TAG);
+            if (tag instanceof AppliedFit) {
+                AppliedFit af = (AppliedFit) tag;
+                if (af.snapshot == snapshot && af.role == role && af.face == shown
+                        && Math.abs(af.sizePx - size) < 0.05f) {
+                    return;
+                }
+            }
+            Typeface ref = cachedJoeyReference(context, snapshot, role);
+            matchSpacingCached(view, snapshot, role, ref, size);
+            view.setTag(FIT_TAG, new AppliedFit(snapshot, role, shown, size));
         } catch (Throwable t) {
             Log.w(TAG, "fit", t);
         }
@@ -261,7 +282,7 @@ public final class ModernFonts {
             if (context != null && ModernUi.isModernUiEnabled(context)) {
                 Snapshot snapshot = snapshot(context);
                 Typeface shown = view.getTypeface();
-                for (int role : new int[]{ROLE_COMMENT, ROLE_ANSWER, ROLE_QUESTION}) {
+                for (int role : BODY_ROLES) {
                     String face = snapshot.face(role);
                     if (face != null && face.startsWith(SYSTEM) && systemFace(face) == shown) {
                         fit(view, role);
@@ -269,6 +290,7 @@ public final class ModernFonts {
                     }
                 }
             }
+            view.setTag(FIT_TAG, null);
             restoreSpacing(view);
         } catch (Throwable t) {
             Log.w(TAG, "fitBody", t);
@@ -349,21 +371,63 @@ public final class ModernFonts {
         return face != null ? face : resolve(context, joeyDefaultFace(key));
     }
 
+    private static Typeface cachedJoeyReference(Context context, Snapshot snapshot, int role) {
+        if (role >= ROLE_COMMENT_INFO && role <= ROLE_ANSWER) {
+            synchronized (snapshot) {
+                if (snapshot.joeyRefLoaded[role]) {
+                    return snapshot.joeyRefs[role];
+                }
+            }
+            Typeface ref = joeyReference(context, role);
+            synchronized (snapshot) {
+                snapshot.joeyRefs[role] = ref;
+                snapshot.joeyRefLoaded[role] = true;
+            }
+            return ref;
+        }
+        return joeyReference(context, role);
+    }
+
     /**
      * Gives the view the line height its Joey font would have had at this size. Joey's own
      * spacing on the view is kept and only the font's difference is added.
      */
-    private static void matchSpacing(TextView view, Typeface reference) {
-        float size = view.getTextSize();
+    private static void matchSpacingCached(TextView view, Snapshot snapshot, int role, Typeface reference, float size) {
         if (reference == null || size <= 0) return;
         Spacing original = spacing(view);
-        REFERENCE.setTypeface(reference);
-        REFERENCE.setTextSize(size);
-        int wanted = REFERENCE.getFontMetricsInt(null);
+        long heightKey = ((long) role << 32) | (Float.floatToIntBits(size) & 0xFFFFFFFFL);
+        int wanted;
+        synchronized (snapshot) {
+            Integer cached = snapshot.wantedHeights.get(heightKey);
+            if (cached != null) {
+                wanted = cached;
+            } else {
+                REFERENCE.setTypeface(reference);
+                REFERENCE.setTextSize(size);
+                wanted = REFERENCE.getFontMetricsInt(null);
+                if (snapshot.wantedHeights.size() < 128) {
+                    snapshot.wantedHeights.put(heightKey, wanted);
+                }
+            }
+        }
         int actual = view.getPaint().getFontMetricsInt(null);
         float extra = original.extra + (wanted - actual) * original.multiplier;
         if (view.getLineSpacingExtra() != extra || view.getLineSpacingMultiplier() != original.multiplier) {
             view.setLineSpacing(extra, original.multiplier);
+        }
+    }
+
+    private static final class AppliedFit {
+        final Snapshot snapshot;
+        final int role;
+        final Typeface face;
+        final float sizePx;
+
+        AppliedFit(Snapshot snapshot, int role, Typeface face, float sizePx) {
+            this.snapshot = snapshot;
+            this.role = role;
+            this.face = face;
+            this.sizePx = sizePx;
         }
     }
 
@@ -413,10 +477,23 @@ public final class ModernFonts {
 
     private static SharedPreferences joeyPrefs(Context context) {
         SharedPreferences prefs = sJoey;
-        if (prefs != null) return prefs;
+        if (prefs != null) {
+            watchJoey(prefs);
+            return prefs;
+        }
         prefs = context.getApplicationContext().getSharedPreferences(JOEY_PREFS, Context.MODE_PRIVATE);
         sJoey = prefs;
+        watchJoey(prefs);
         return prefs;
+    }
+
+    private static void watchJoey(SharedPreferences prefs) {
+        if (sJoeyWatched || prefs == null) return;
+        sJoeyWatched = true;
+        try {
+            prefs.registerOnSharedPreferenceChangeListener(JOEY_WATCH);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static SharedPreferences.Editor prefsEdit(Context context) {
@@ -529,6 +606,9 @@ public final class ModernFonts {
         String labels;
         boolean same;
         final String[] faces = new String[ROLE_ANSWER + 1];
+        final Typeface[] joeyRefs = new Typeface[ROLE_ANSWER + 1];
+        final boolean[] joeyRefLoaded = new boolean[ROLE_ANSWER + 1];
+        final HashMap<Long, Integer> wantedHeights = new HashMap<>();
 
         String face(int role) {
             if (role < ROLE_COMMENT_INFO || role > ROLE_ANSWER) return null;

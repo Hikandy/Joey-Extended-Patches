@@ -5,6 +5,19 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.22](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.21...v2.2.22) (2027-01-01)
+
+### Performance & Smoothness (120 Hz Live-Profiled Fixes)
+* **Fixed live-profiled scroll jank, full-screen layer stalls & GC churn (`SmoothScrolling`, `SmoothScrollingPatch.kt`, `TurboLoader`, `CommentMedia`, `PostLayout`, `ModernFonts`):**
+  * **Disabled legacy `SwipeBack` hardware layers (`BuildLayerFrameLayout`, `DraggableSwipeBack`, `OverlaySwipeBack`):** Stops Joey's 2014 API-14 `SwipeBack.J = true` flag from wrapping Activities in permanent full-screen `LAYER_TYPE_HARDWARE` FBOs and running `buildLayer()` thrashing (`W HWUI: Incorrectly called buildLayer`).
+  * **Offscreen `ViewPager` tab AutoPlay guard & 5 warm tabs (`Lx8/f0;.m`, `TurboLoader`):** Stops offscreen `FeedFragment` tabs (`isResumed() == true` with `getUserVisibleHint() == false`) from fighting over `AutoPlayGuy` and trims `HomeActivity`'s `offscreenPageLimit` from `3` (7 tabs) to `2` (5 tabs, still backed by RAM-cached page-1 feeds) to cut Large Object Space RAM pressure.
+  * **Fling-aware video pause, 260 ms idle debounce & shared ExoPlayer thread (`Lab/c;.Y0`):** Raises feed autoplay idle debounce from `140 ms` → `260 ms`, pauses active feed `SimpleExoPlayer` during flings / sustained drags (`> 72 dp`) to eliminate `19.4 ms` `TextureView` GPU frame bursts, and shares a single `morphe-exo-playback` `HandlerThread` (`THREAD_PRIORITY_AUDIO`) across feed ExoPlayers so switching videos no longer spawns/joins a thread on the UI thread.
+  * **Native `inScaled` downscaling & 16 MP texture pre-upload (`Le5/a;.a`, `CommentMedia`):** Configures `BitmapFactory.Options` `inScaled` + `inDensity`/`inTargetDensity` so UIL decodes straight to target dimensions in native `libhwui` (avoiding the second intermediate Java `LOS` bitmap allocation), raises `prepareToDraw()` limit from `2.4 MP` → `16 MP` (max `4096 px` per side), and calls `prepareToDraw()` on decoded comment posters and extracted video frames.
+  * **Coalesced feed preload & cached settings:** Defers `onFeedScrolled` preload via `postOnAnimation`, skips preload during fast flings (`|dy| > 140 px`), and caches feed column width / 16:9 / NSFW settings for 2 s.
+  * **Per-bind fast paths (`PostLayout`, `ModernFonts`, `CommentMedia`):** Caches resolved child views per `itemView` and `CardView` chrome state in `PostLayout` while guarding `setPadding`/`setTextSize` to avoid redundant relayouts; caches `joeyReference` `Typeface[]`, font-height metrics, and per-`TextView` `AppliedFit` tags in `ModernFonts` so recycled comment rows exit `fit()`/`fitBody()` in `O(1)`; and caches reflection handles, reuses a `ThreadLocal<Rect>`, and throttles comment scroll prefetch checks (`48 ms`) in `CommentMedia`.
+
+---
+
 ## [2.2.21](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.20...v2.2.21) (2027-01-01)
 
 ### Performance & Media

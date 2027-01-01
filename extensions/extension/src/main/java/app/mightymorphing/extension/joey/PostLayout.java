@@ -627,11 +627,13 @@ public final class PostLayout {
      * Save and download sit left of the gap. The votes sit either side of the score.
      */
     private static void arrangeBar(View item) {
-        View barView = find(item, "actionbar_layout");
+        RowViews rv = rowViews(item);
+        View barView = cachedActionBar(item, rv);
         if (!(barView instanceof ViewGroup)) return;
         ViewGroup bar = (ViewGroup) barView;
-        View gap = spacer(bar);
+        View gap = rv.spacer != null && rv.spacer.getParent() == bar ? rv.spacer : spacer(bar);
         if (gap == null) return;
+        rv.spacer = gap;
         int key = id(item, "actionbar_layout");
         if (key == 0) return;
         Settings settings = bar(item.getContext());
@@ -771,18 +773,106 @@ public final class PostLayout {
         }
     }
 
+    private static final int VIEWS_TAG = 0x4d4f0052;
+    private static final int CHROME_TAG = 0x4d4f0053;
+
+    private static final class RowViews {
+        boolean templateDone, cardDone, titleDone, infoDone, thumbDone, previewDone;
+        boolean actionBarDone, revealFrameDone, bodyDone, fillerDone, spokenDone;
+        View template, card, title, info, thumb, preview;
+        View actionBar, revealFrame, rule, spacer, body, filler, spoken;
+        HashMap<String, View> actions;
+    }
+
+    private static RowViews rowViews(View item) {
+        Object tag = item.getTag(VIEWS_TAG);
+        if (tag instanceof RowViews) return (RowViews) tag;
+        RowViews views = new RowViews();
+        item.setTag(VIEWS_TAG, views);
+        return views;
+    }
+
+    private static View cachedTemplate(View item, RowViews rv) {
+        if (!rv.templateDone) {
+            rv.template = find(item, "constraintLayout_submission_template");
+            rv.templateDone = true;
+        }
+        return rv.template;
+    }
+
+    private static View cachedCard(View item, RowViews rv) {
+        if (!rv.cardDone) {
+            rv.card = findCard(item);
+            rv.cardDone = true;
+        }
+        return rv.card;
+    }
+
+    private static View cachedTitle(View item, RowViews rv) {
+        if (!rv.titleDone) {
+            rv.title = find(item, "titleTextView");
+            rv.titleDone = true;
+        }
+        return rv.title;
+    }
+
+    private static View cachedInfo(View item, RowViews rv) {
+        if (!rv.infoDone) {
+            rv.info = find(item, "submissionInfo");
+            rv.infoDone = true;
+        }
+        return rv.info;
+    }
+
+    private static View cachedThumb(View item, RowViews rv) {
+        if (!rv.thumbDone) {
+            rv.thumb = find(item, "thumbnail");
+            rv.thumbDone = true;
+        }
+        return rv.thumb;
+    }
+
+    private static View cachedPreview(View item, RowViews rv) {
+        if (!rv.previewDone) {
+            rv.preview = find(item, "previewImage");
+            rv.previewDone = true;
+        }
+        return rv.preview;
+    }
+
+    private static View cachedActionBar(View item, RowViews rv) {
+        if (!rv.actionBarDone) {
+            rv.actionBar = find(item, "actionbar_layout");
+            rv.actionBarDone = true;
+        }
+        return rv.actionBar;
+    }
+
+    private static View cachedRevealFrame(View item, RowViews rv) {
+        if (!rv.revealFrameDone) {
+            rv.revealFrame = find(item, "revealFrameLayout");
+            rv.revealFrameDone = true;
+        }
+        return rv.revealFrame;
+    }
+
     private static void styleChrome(View item) {
         Context context = item.getContext();
         ModernUi.Palette palette = ModernUi.getPalette(context);
-        View template = find(item, "constraintLayout_submission_template");
-        View card = findCard(item);
+        RowViews rv = rowViews(item);
+        View template = cachedTemplate(item, rv);
+        View card = cachedCard(item, rv);
 
         if (card != null) {
-            invoke(card, "setUseCompatPadding", false);
-            invoke(card, "setRadius", 0f);
-            invoke(card, "setCardElevation", 0f);
-            invoke(card, "setMaxCardElevation", 0f);
-            invoke(card, "setCardBackgroundColor", palette.canvas);
+            Object prevCanvas = card.getTag(CHROME_TAG);
+            if (!(prevCanvas instanceof Integer) || (Integer) prevCanvas != palette.canvas) {
+                invoke(card, "setUseCompatPadding", false);
+                invoke(card, "setRadius", 0f);
+                invoke(card, "setCardElevation", 0f);
+                invoke(card, "setMaxCardElevation", 0f);
+                invoke(card, "setCardBackgroundColor", palette.canvas);
+                card.setTag(CHROME_TAG, palette.canvas);
+            }
             ViewGroup.LayoutParams lp = card.getLayoutParams();
             if (lp instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
@@ -818,30 +908,33 @@ public final class PostLayout {
                 }
             }
         }
-        drawRule(item, palette.outline, !cards);
-        plate(item, palette.containerHigh);
+        drawRule(item, rv, palette.outline, !cards);
+        plate(item, rv, palette.containerHigh);
     }
 
     /** A one-pixel line in the theme outline, under each post. */
-    private static void drawRule(View item, int color, boolean show) {
-        View frame = find(item, "revealFrameLayout");
+    private static void drawRule(View item, RowViews rv, int color, boolean show) {
+        View frame = cachedRevealFrame(item, rv);
         if (!(frame instanceof ViewGroup)) frame = item;
         if (!(frame instanceof ViewGroup)) return;
         ViewGroup group = (ViewGroup) frame;
-        View rule = null;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            String type = child.getClass().getName();
-            if ("morphe_post_rule".equals(child.getTag()) || type.endsWith("CView")) {
-                rule = child;
-                break;
-            }
-        }
+        View rule = rv.rule;
         if (rule == null) {
-            rule = new View(item.getContext());
-            rule.setTag("morphe_post_rule");
-            group.addView(rule, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM));
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                String type = child.getClass().getName();
+                if ("morphe_post_rule".equals(child.getTag()) || type.endsWith("CView")) {
+                    rule = child;
+                    break;
+                }
+            }
+            if (rule == null) {
+                rule = new View(item.getContext());
+                rule.setTag("morphe_post_rule");
+                group.addView(rule, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM));
+            }
+            rv.rule = rule;
         }
         int want = show ? View.VISIBLE : View.GONE;
         if (rule.getVisibility() != want) rule.setVisibility(want);
@@ -856,10 +949,10 @@ public final class PostLayout {
     }
 
     /** The picture is the only raised surface. Full-height, 16:9 and thumbnail all use these views. */
-    private static void plate(View item, int color) {
-        View thumb = find(item, "thumbnail");
+    private static void plate(View item, RowViews rv, int color) {
+        View thumb = cachedThumb(item, rv);
         if (thumb != null && thumb.getVisibility() == View.VISIBLE) paintBackground(thumb, color);
-        View preview = find(item, "previewImage");
+        View preview = cachedPreview(item, rv);
         if (preview != null && preview.getVisibility() == View.VISIBLE) paintBackground(preview, color);
     }
 
@@ -914,11 +1007,15 @@ public final class PostLayout {
     private static final int MEDIUM_TAG = 0x4d4d4d54;
 
     private static void identityFirst(View item) {
-        View title = find(item, "titleTextView");
-        View info = find(item, "submissionInfo");
+        RowViews rv = rowViews(item);
+        View title = cachedTitle(item, rv);
+        View info = cachedInfo(item, rv);
         if (title == null || info == null) return;
         float density = item.getResources().getDisplayMetrics().density;
-        info.setPadding(info.getPaddingLeft(), Math.round(4 * density), info.getPaddingRight(), info.getPaddingBottom());
+        int topPad = Math.round(4 * density);
+        if (info.getPaddingTop() != topPad) {
+            info.setPadding(info.getPaddingLeft(), topPad, info.getPaddingRight(), info.getPaddingBottom());
+        }
         if (info instanceof TextView) {
             TextView text = (TextView) info;
             Object first = info.getTag(SIZED);
@@ -926,7 +1023,10 @@ public final class PostLayout {
                 first = text.getTextSize();
                 info.setTag(SIZED, first);
             }
-            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, (Float) first * 0.96f);
+            float targetSize = (Float) first * 0.96f;
+            if (Math.abs(text.getTextSize() - targetSize) > 0.05f) {
+                text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, targetSize);
+            }
         }
         if (title instanceof TextView && android.os.Build.VERSION.SDK_INT >= 28
                 && ModernFonts.titleTakesMedium(title.getContext())) {
@@ -1178,9 +1278,20 @@ public final class PostLayout {
     }
 
     private static View actionView(View item, String id) {
-        if ("download".equals(id)) return MediaDownload.button(item);
-        if ("more".equals(id)) return find(item, "overflow_menu");
-        return find(item, id);
+        RowViews rv = rowViews(item);
+        if (rv.actions == null) rv.actions = new HashMap<>(16);
+        if (rv.actions.containsKey(id)) {
+            View cached = rv.actions.get(id);
+            if (cached != null || !"download".equals(id)) return cached;
+        }
+        View found;
+        if ("download".equals(id)) found = MediaDownload.button(item);
+        else if ("more".equals(id)) found = find(item, "overflow_menu");
+        else found = find(item, id);
+        if (found != null || !"download".equals(id)) {
+            rv.actions.put(id, found);
+        }
+        return found;
     }
 
     private static String compact(int n) {

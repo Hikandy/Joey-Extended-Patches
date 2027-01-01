@@ -422,7 +422,7 @@ public final class TurboLoader {
             if (pagerField == null) return;
             Object pager = pagerField.get(homeActivity);
             if (pager == null) return;
-            pager.getClass().getMethod("setOffscreenPageLimit", int.class).invoke(pager, 3);
+            pager.getClass().getMethod("setOffscreenPageLimit", int.class).invoke(pager, 2);
         } catch (Throwable ignored) {
         }
     }

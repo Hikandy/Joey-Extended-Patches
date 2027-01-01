@@ -11,6 +11,9 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 
 private const val SMOOTH = "Lapp/mightymorphing/extension/joey/SmoothScrolling;"
 
@@ -165,6 +168,69 @@ private object UilDecodeBitmapFingerprint : Fingerprint(
     name = "a",
     returnType = "Landroid/graphics/Bitmap;",
     parameters = listOf("Le5/c;"),
+)
+
+private object BuildLayerInit1Fingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/BuildLayerFrameLayout;",
+    name = "<init>",
+    returnType = "V",
+    parameters = listOf("Landroid/content/Context;"),
+)
+
+private object BuildLayerInit2Fingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/BuildLayerFrameLayout;",
+    name = "<init>",
+    returnType = "V",
+    parameters = listOf("Landroid/content/Context;", "Landroid/util/AttributeSet;"),
+)
+
+private object BuildLayerInit3Fingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/BuildLayerFrameLayout;",
+    name = "<init>",
+    returnType = "V",
+    parameters = listOf("Landroid/content/Context;", "Landroid/util/AttributeSet;", "I"),
+)
+
+private object BuildLayerOnSizeChangedFingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/BuildLayerFrameLayout;",
+    name = "onSizeChanged",
+    returnType = "V",
+    parameters = listOf("I", "I", "I", "I"),
+)
+
+private object BuildLayerRunnableFingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/BuildLayerFrameLayout\$b;",
+    name = "run",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object DraggableSwipeBackLayerFingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/DraggableSwipeBack;",
+    name = "h0",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object OverlaySwipeBackLayerFingerprint : Fingerprint(
+    definingClass = "Lcom/hannesdorfmann/swipeback/OverlaySwipeBack;",
+    name = "h0",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object VideoHolderStartAutoplayFingerprint : Fingerprint(
+    definingClass = "Lx8/f0;",
+    name = "m",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object ExoPlayerInitFingerprint : Fingerprint(
+    definingClass = "Lab/c;",
+    name = "Y0",
+    returnType = "V",
+    parameters = emptyList(),
 )
 
 /**
@@ -449,7 +515,7 @@ internal val smoothScrollingHooksPatch = bytecodePatch {
             )
         }
 
-        // 15. Background GPU texture pre-upload via Bitmap.prepareToDraw() on UIL decode thread.
+        // 15. Background GPU texture pre-upload via Bitmap.prepareToDraw() & native inScaled downscale.
         UilDecodeBitmapFingerprint.method.apply {
             val scaleIdx = indexOfReference(
                 "Le5/a;->c(Landroid/graphics/Bitmap;Le5/c;IZ)Landroid/graphics/Bitmap;",
@@ -462,6 +528,85 @@ internal val smoothScrollingHooksPatch = bytecodePatch {
             insertAt(
                 scaleIdx + 2,
                 "invoke-static {v1}, $SMOOTH->prepareDecodedBitmap(Landroid/graphics/Bitmap;)V",
+            )
+            val decodeIdx = indexOfReference(
+                "Landroid/graphics/BitmapFactory;->decodeStream(Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory\$Options;)Landroid/graphics/Bitmap;",
+            )
+            val decodeInsn = instructions[decodeIdx] as? FiveRegisterInstruction
+                ?: throw PatchException("Le5/a;->a expected FiveRegisterInstruction for BitmapFactory.decodeStream")
+            if (decodeInsn.registerE != 5) {
+                throw PatchException("Le5/a;->a expected options in v5 for decodeStream, got v${decodeInsn.registerE}")
+            }
+            insertAt(
+                decodeIdx,
+                "invoke-static {v5, v4, p1}, $SMOOTH->configureDecodeOptions(Landroid/graphics/BitmapFactory\$Options;Ljava/lang/Object;Ljava/lang/Object;)V",
+            )
+        }
+
+        // 16. Disable legacy SwipeBack hardware layers & BuildLayerFrameLayout$b.run().
+        fun guardSwipeBackFlag(fp: Fingerprint, label: String) {
+            fp.method.apply {
+                val idx = indexOfReference("Lcom/hannesdorfmann/swipeback/SwipeBack;->J:Z")
+                val insn = instructions[idx]
+                if (insn.opcode != Opcode.SGET_BOOLEAN || insn !is OneRegisterInstruction) {
+                    throw PatchException("$label expected sget-boolean SwipeBack.J")
+                }
+                val reg = insn.registerA
+                insertAt(
+                    idx + 1,
+                    """
+                    invoke-static {v$reg}, $SMOOTH->shouldUseSwipeBackLayer(Z)Z
+                    move-result v$reg
+                    """,
+                )
+            }
+        }
+        guardSwipeBackFlag(BuildLayerInit1Fingerprint, "BuildLayerFrameLayout.<init>(Context)")
+        guardSwipeBackFlag(BuildLayerInit2Fingerprint, "BuildLayerFrameLayout.<init>(Context, AttributeSet)")
+        guardSwipeBackFlag(BuildLayerInit3Fingerprint, "BuildLayerFrameLayout.<init>(Context, AttributeSet, I)")
+        guardSwipeBackFlag(BuildLayerOnSizeChangedFingerprint, "BuildLayerFrameLayout.onSizeChanged")
+        guardSwipeBackFlag(DraggableSwipeBackLayerFingerprint, "DraggableSwipeBack.h0")
+        guardSwipeBackFlag(OverlaySwipeBackLayerFingerprint, "OverlaySwipeBack.h0")
+        BuildLayerRunnableFingerprint.method.apply {
+            val first = instructions[0]
+            insertAt(
+                0,
+                """
+                invoke-static {}, $SMOOTH->shouldSkipSwipeBackBuildLayer()Z
+                move-result v0
+                if-eqz v0, :morphe_orig_build_layer
+                return-void
+                """,
+                ExternalLabel("morphe_orig_build_layer", first),
+            )
+        }
+
+        // 17. Guard offscreen ViewPager tabs from fighting over feed video autoplay (Lx8/f0;.m()V).
+        VideoHolderStartAutoplayFingerprint.method.apply {
+            val first = instructions[0]
+            insertAt(
+                0,
+                """
+                invoke-static {p0}, $SMOOTH->shouldAllowAutoplay(Ljava/lang/Object;)Z
+                move-result v0
+                if-nez v0, :morphe_orig_autoplay_m
+                return-void
+                """,
+                ExternalLabel("morphe_orig_autoplay_m", first),
+            )
+        }
+
+        // 18. Shared ExoPlayer playback HandlerThread (Lab/c;.Y0()V).
+        ExoPlayerInitFingerprint.method.apply {
+            val buildIdx = indexOfReference(
+                "Lcom/google/android/exoplayer2/SimpleExoPlayer\$Builder;->a()Lcom/google/android/exoplayer2/SimpleExoPlayer;",
+            )
+            val buildInsn = instructions[buildIdx] as? FiveRegisterInstruction
+                ?: throw PatchException("Lab/c;->Y0 expected FiveRegisterInstruction for SimpleExoPlayer\$Builder.a()")
+            val reg = buildInsn.registerC
+            insertAt(
+                buildIdx,
+                "invoke-static {v$reg}, $SMOOTH->configureExoPlayerBuilder(Ljava/lang/Object;)V",
             )
         }
     }

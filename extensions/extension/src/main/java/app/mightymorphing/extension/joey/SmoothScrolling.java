@@ -7,14 +7,19 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.MessageQueue;
+import android.os.Process;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ImageView;
@@ -38,9 +43,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>Enables UIL in-memory bitmap caching with a sized LRU cache (32–128 MB) and
  *       raises decode thread priority / pool size while skipping redundant cache fade-ins.</li>
  *   <li>Skips synchronous {@code TextureView.getBitmap()} GPU readbacks on video pause.</li>
- *   <li>Defers mid-drag feed video autoplay and debounces idle start by 140 ms.</li>
+ *   <li>Defers mid-drag feed video autoplay, pauses active muted/flinging feed video on scroll,
+ *       and debounces idle start by 260 ms.</li>
+ *   <li>Reuses a shared ExoPlayer playback thread and disables legacy SwipeBack hardware layers.</li>
+ *   <li>Guards offscreen ViewPager tabs from fighting over feed video autoplay.</li>
  *   <li>Queues mid-scroll mark-as-read {@code notifyItemChanged} rebinds until idle.</li>
- *   <li>Preloads upcoming post images into UIL RAM cache ahead of scroll.</li>
+ *   <li>Preloads upcoming post images into UIL RAM cache ahead of scroll with native downscaling.</li>
  *   <li>Tunes feed/comment {@code RecyclerView} cache sizes, pools, prefetch, gap strategy,
  *       change animations, and idle {@code ViewHolder} pre-warming.</li>
  *   <li>Requests the display's highest native refresh rate mode (e.g., 120 Hz) for activities.</li>
@@ -57,12 +65,18 @@ public final class SmoothScrolling {
     static final int DECODE_THREAD_PRIORITY = 4;
     static final int MAX_DECODE_THREADS = 8;
     static final int MAX_FADE_MS = 120;
-    static final long AUTOPLAY_IDLE_DELAY_MS = 140L;
+    static final long AUTOPLAY_IDLE_DELAY_MS = 260L;
     static final int PRELOAD_DOWN_COUNT = 4;
     static final int PRELOAD_UP_COUNT = 3;
     static final int MAX_PRELOAD_CACHE = 96;
     static final int MAX_PRELOAD_HEIGHT_PX = 1600;
-    static final int MAX_PREPARE_PIXELS = 2_400_000;
+    static final int MAX_PRELOAD_VELOCITY_DY = 140;
+    static final long FEED_SETTINGS_CACHE_MS = 2000L;
+    static final float PAUSE_DRAG_DP = 72f;
+    static final int MAX_PREPARE_PIXELS = 16_000_000;
+    static final int MAX_PREPARE_DIM = 4096;
+    static final float IN_SCALED_MIN_RATIO = 0.1f;
+    static final float IN_SCALED_MAX_RATIO = 0.95f;
     static final int MAX_URL_KEY_INDEX = 512;
     static final int MAX_PENDING_READ_POSITIONS = 64;
     static final int FEED_ITEM_CACHE_SIZE = 12;
@@ -78,6 +92,11 @@ public final class SmoothScrolling {
     private static volatile Boolean sEnabled;
     private static volatile boolean sPrefsWatched;
     private static volatile Context sAppContext;
+    private static volatile HandlerThread sExoPlaybackThread;
+    private static volatile long sCachedSettingsAtMs;
+    private static volatile int sCachedColumnWidth;
+    private static volatile boolean sCachedIs16x9;
+    private static volatile boolean sCachedShowNsfw;
     private static final AtomicBoolean sTrimRegistered = new AtomicBoolean(false);
     private static final SharedPreferences.OnSharedPreferenceChangeListener PREFS_WATCH = (sp, key) -> {
         if (key == null || KEY_ENABLED.equals(key)) {
@@ -146,11 +165,38 @@ public final class SmoothScrolling {
     private static volatile Class<?> sSimpleAnimatorClass;
     private static volatile boolean sReflectInitFailed;
 
+    // v2.2.22 cached reflection handles
+    private static volatile Method sHolderGetFragment;
+    private static volatile Method sFragIsResumed;
+    private static volatile Method sFragGetUserVisibleHint;
+    private static volatile Field sHolderItemView;
+    private static volatile Field sSimpleBuilderInnerField;
+    private static volatile Field sExoBuilderPlaybackLooperField;
+    private static volatile Method sAutoPlayGet;
+    private static volatile Field sAutoPlayActiveField;
+    private static volatile Field sHolderExoHelperField;
+    private static volatile Field sExoHelperPlayerField;
+    private static volatile Method sPlayerSetPlayWhenReady;
+    private static volatile Method sPlayerGetPlayWhenReady;
+    private static volatile Field sImageFileInfoSizeField;
+    private static volatile Field sImageFileInfoExifField;
+    private static volatile Field sExifRotationField;
+    private static volatile Method sImageSizeWidth;
+    private static volatile Method sImageSizeHeight;
+    private static volatile Method sDecodeInfoScaleType;
+    private static volatile Method sDecodeInfoTargetSize;
+    private static volatile Method sDecodeInfoViewScaleType;
+
     static final class FeedScrollState {
         int lastAnchorPos = -1;
         int[] scratchSpanBuf;
         final LinkedHashSet<Integer> pendingReadPositions = new LinkedHashSet<>();
         boolean prewarmed;
+        int dragDistancePx;
+        boolean pausedForScroll;
+        boolean preloadPending;
+        int pendingPreloadDir;
+        WeakReference<Object> pendingDataSourceRef;
     }
 
     private SmoothScrolling() {
@@ -205,6 +251,10 @@ public final class SmoothScrolling {
         sAppContext = null;
         sPrefsWatched = false;
         sTrimRegistered.set(false);
+        sCachedSettingsAtMs = 0L;
+        sCachedColumnWidth = 0;
+        sCachedIs16x9 = false;
+        sCachedShowNsfw = false;
         synchronized (PRELOADED_URLS) {
             PRELOADED_URLS.clear();
         }
@@ -393,6 +443,132 @@ public final class SmoothScrolling {
     }
 
     // ------------------------------------------------------------------
+    // SwipeBack legacy hardware-layer bypass
+    // ------------------------------------------------------------------
+
+    public static boolean shouldUseSwipeBackLayer(boolean original) {
+        return !isEnabled() && original;
+    }
+
+    public static boolean shouldSkipSwipeBackBuildLayer() {
+        return isEnabled();
+    }
+
+    // ------------------------------------------------------------------
+    // Offscreen ViewPager tab AutoPlay guard (Lx8/f0;.m()V)
+    // ------------------------------------------------------------------
+
+    public static boolean shouldAllowAutoplay(Object holder) {
+        if (!isEnabled() || holder == null) return true;
+        try {
+            Method getFrag = sHolderGetFragment;
+            if (getFrag == null || getFrag.getDeclaringClass() != holder.getClass()) {
+                getFrag = holder.getClass().getMethod("y");
+                sHolderGetFragment = getFrag;
+            }
+            Object fragment = getFrag.invoke(holder);
+            if (fragment != null) {
+                Method isResumed = sFragIsResumed;
+                if (isResumed == null || !isResumed.getDeclaringClass().isInstance(fragment)) {
+                    isResumed = fragment.getClass().getMethod("isResumed");
+                    sFragIsResumed = isResumed;
+                }
+                if (Boolean.FALSE.equals(isResumed.invoke(fragment))) {
+                    return false;
+                }
+                Method userVisible = sFragGetUserVisibleHint;
+                if (userVisible == null || !userVisible.getDeclaringClass().isInstance(fragment)) {
+                    userVisible = fragment.getClass().getMethod("getUserVisibleHint");
+                    sFragGetUserVisibleHint = userVisible;
+                }
+                if (Boolean.FALSE.equals(userVisible.invoke(fragment))) {
+                    return false;
+                }
+            }
+            Field itemViewField = findFieldCached(holder.getClass(), "itemView", true);
+            if (itemViewField != null) {
+                Object itemView = itemViewField.get(holder);
+                if (itemView instanceof View) {
+                    View v = (View) itemView;
+                    return v.isAttachedToWindow() && v.isShown();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    private static Field findFieldCached(Class<?> cls, String name, boolean isItemView) {
+        Field cached = isItemView ? sHolderItemView : null;
+        if (cached != null && cached.getDeclaringClass().isAssignableFrom(cls)) {
+            return cached;
+        }
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                if (isItemView) sHolderItemView = f;
+                return f;
+            } catch (NoSuchFieldException ignored) {
+                cur = cur.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // Shared ExoPlayer playback HandlerThread (Lab/c;.Y0()V)
+    // ------------------------------------------------------------------
+
+    static Looper sharedExoPlaybackLooper() {
+        HandlerThread thread = sExoPlaybackThread;
+        if (thread != null && thread.isAlive()) {
+            Looper l = thread.getLooper();
+            if (l != null) return l;
+        }
+        synchronized (SmoothScrolling.class) {
+            thread = sExoPlaybackThread;
+            if (thread == null || !thread.isAlive()) {
+                thread = new HandlerThread("morphe-exo-playback", Process.THREAD_PRIORITY_AUDIO);
+                thread.setDaemon(true);
+                thread.start();
+                sExoPlaybackThread = thread;
+            }
+            return thread.getLooper();
+        }
+    }
+
+    public static void configureExoPlayerBuilder(Object simpleBuilder) {
+        if (!isEnabled() || simpleBuilder == null) return;
+        try {
+            Field innerField = sSimpleBuilderInnerField;
+            if (innerField == null || innerField.getDeclaringClass() != simpleBuilder.getClass()) {
+                innerField = simpleBuilder.getClass().getDeclaredField("a");
+                innerField.setAccessible(true);
+                sSimpleBuilderInnerField = innerField;
+            }
+            Object exoBuilder = innerField.get(simpleBuilder);
+            if (exoBuilder == null) return;
+            Field looperField = sExoBuilderPlaybackLooperField;
+            if (looperField == null || looperField.getDeclaringClass() != exoBuilder.getClass()) {
+                looperField = exoBuilder.getClass().getDeclaredField("B");
+                looperField.setAccessible(true);
+                sExoBuilderPlaybackLooperField = looperField;
+            }
+            if (looperField.get(exoBuilder) == null) {
+                Looper shared = sharedExoPlaybackLooper();
+                if (shared != null) {
+                    looperField.set(exoBuilder, shared);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Video autoplay deferral, idle debounce & deferred mark-as-read
     // ------------------------------------------------------------------
 
@@ -411,15 +587,113 @@ public final class SmoothScrolling {
 
     public static void onFeedScrollStateChanged(Object scrollListener, Object recyclerView, int newState) {
         if (!isEnabled() || recyclerView == null) return;
+        FeedScrollState state = stateFor(recyclerView);
+        if (newState == 1) {
+            cancelPendingAutoplay(scrollListener);
+            state.dragDistancePx = 0;
+            state.pausedForScroll = false;
+            return;
+        }
+        if (newState == 2) {
+            cancelPendingAutoplay(scrollListener);
+            if (!state.pausedForScroll) {
+                state.pausedForScroll = true;
+                pauseActiveFeedVideoForRecycler(recyclerView);
+            }
+            return;
+        }
         if (newState != 0) {
             cancelPendingAutoplay(scrollListener);
             return;
         }
+        state.dragDistancePx = 0;
+        state.pausedForScroll = false;
         flushPendingReadNotifications(recyclerView);
         Object dataSource = readField(scrollListener, "c", true);
         if (dataSource != null) {
             preloadAhead(recyclerView, dataSource, 1);
         }
+    }
+
+    private static void pauseActiveFeedVideoForRecycler(Object recyclerView) {
+        if (!(recyclerView instanceof View)) return;
+        try {
+            Method getGuy = sAutoPlayGet;
+            if (getGuy == null) {
+                Class<?> nca = Class.forName("nc.a");
+                getGuy = nca.getMethod("a");
+                sAutoPlayGet = getGuy;
+            }
+            Object guy = getGuy.invoke(null);
+            if (guy == null) return;
+            Field activeField = sAutoPlayActiveField;
+            if (activeField == null) {
+                activeField = guy.getClass().getDeclaredField("a");
+                activeField.setAccessible(true);
+                sAutoPlayActiveField = activeField;
+            }
+            Object activeHolder = activeField.get(guy);
+            if (activeHolder == null) return;
+
+            Field itemViewField = findFieldCached(activeHolder.getClass(), "itemView", true);
+            if (itemViewField == null) return;
+            Object iv = itemViewField.get(activeHolder);
+            if (!(iv instanceof View)) return;
+            ViewParent p = ((View) iv).getParent();
+            boolean belongs = false;
+            for (int i = 0; i < 3 && p != null; i++) {
+                if (p == recyclerView) {
+                    belongs = true;
+                    break;
+                }
+                p = p.getParent();
+            }
+            if (!belongs) return;
+
+            Field exoHelperField = sHolderExoHelperField;
+            if (exoHelperField == null || exoHelperField.getDeclaringClass() != activeHolder.getClass()) {
+                exoHelperField = activeHolder.getClass().getDeclaredField("G");
+                exoHelperField.setAccessible(true);
+                sHolderExoHelperField = exoHelperField;
+            }
+            Object exoHelper = exoHelperField.get(activeHolder);
+            if (exoHelper == null) return;
+
+            Field playerField = sExoHelperPlayerField;
+            if (playerField == null || playerField.getDeclaringClass() != exoHelper.getClass()) {
+                playerField = exoHelper.getClass().getDeclaredField("j");
+                playerField.setAccessible(true);
+                sExoHelperPlayerField = playerField;
+            }
+            Object player = playerField.get(exoHelper);
+            if (player == null) return;
+
+            Method getReady = sPlayerGetPlayWhenReady;
+            if (getReady == null || !getReady.getDeclaringClass().isInstance(player)) {
+                getReady = player.getClass().getMethod("getPlayWhenReady");
+                sPlayerGetPlayWhenReady = getReady;
+            }
+            if (Boolean.TRUE.equals(getReady.invoke(player))) {
+                Method setReady = sPlayerSetPlayWhenReady;
+                if (setReady == null || !setReady.getDeclaringClass().isInstance(player)) {
+                    setReady = player.getClass().getMethod("setPlayWhenReady", boolean.class);
+                    sPlayerSetPlayWhenReady = setReady;
+                }
+                setReady.invoke(player, false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int computePauseDragThresholdPx(Object recyclerView) {
+        float density = 2.75f;
+        if (recyclerView instanceof View) {
+            DisplayMetrics dm = ((View) recyclerView).getResources().getDisplayMetrics();
+            if (dm != null && dm.density > 0f) {
+                density = dm.density;
+            }
+        }
+        return Math.round(PAUSE_DRAG_DP * density);
     }
 
     private static void cancelPendingAutoplay(Object scrollListener) {
@@ -437,7 +711,34 @@ public final class SmoothScrolling {
 
     public static void onFeedScrolled(Object recyclerView, Object dataSource, int dy) {
         if (!isEnabled() || dy == 0 || recyclerView == null || dataSource == null) return;
-        preloadAhead(recyclerView, dataSource, dy > 0 ? 1 : -1);
+        FeedScrollState state = stateFor(recyclerView);
+        state.dragDistancePx += Math.abs(dy);
+        if (!state.pausedForScroll && state.dragDistancePx > computePauseDragThresholdPx(recyclerView)) {
+            state.pausedForScroll = true;
+            pauseActiveFeedVideoForRecycler(recyclerView);
+        }
+        if (Math.abs(dy) > MAX_PRELOAD_VELOCITY_DY) return;
+
+        state.pendingPreloadDir = dy > 0 ? 1 : -1;
+        state.pendingDataSourceRef = new WeakReference<>(dataSource);
+        if (state.preloadPending) return;
+        if (recyclerView instanceof View) {
+            state.preloadPending = true;
+            final WeakReference<Object> rvRef = new WeakReference<>(recyclerView);
+            ((View) recyclerView).postOnAnimation(() -> {
+                Object rv = rvRef.get();
+                if (rv == null) return;
+                FeedScrollState st = stateFor(rv);
+                st.preloadPending = false;
+                Object ds = st.pendingDataSourceRef != null ? st.pendingDataSourceRef.get() : null;
+                int dir = st.pendingPreloadDir;
+                if (ds != null && dir != 0 && isEnabled()) {
+                    preloadAhead(rv, ds, dir);
+                }
+            });
+        } else {
+            preloadAhead(recyclerView, dataSource, state.pendingPreloadDir);
+        }
     }
 
     public static boolean onMarkReadNotify(Object recyclerView, int rawPos) {
@@ -531,9 +832,16 @@ public final class SmoothScrolling {
             if (range[0] < 0) return;
 
             int[] maxBounds = computePreloadMaxBounds(recyclerView);
-            int columnWidth = resolveFeedColumnWidth(maxBounds[0]);
-            boolean is16x9 = isFeedImageStyle16x9();
-            boolean showNsfw = shouldPreloadNsfw();
+            long now = SystemClock.uptimeMillis();
+            if (sCachedSettingsAtMs == 0L || (now - sCachedSettingsAtMs) > FEED_SETTINGS_CACHE_MS) {
+                sCachedColumnWidth = resolveFeedColumnWidth(maxBounds[0]);
+                sCachedIs16x9 = isFeedImageStyle16x9();
+                sCachedShowNsfw = shouldPreloadNsfw();
+                sCachedSettingsAtMs = now == 0L ? 1L : now;
+            }
+            int columnWidth = sCachedColumnWidth > 0 ? sCachedColumnWidth : maxBounds[0];
+            boolean is16x9 = sCachedIs16x9;
+            boolean showNsfw = sCachedShowNsfw;
             if (direction > 0) {
                 for (int i = range[0]; i <= range[1]; i++) {
                     preloadItem(dataSource, i, columnWidth, maxBounds[1], is16x9, showNsfw);
@@ -613,7 +921,9 @@ public final class SmoothScrolling {
     }
 
     static boolean shouldPrepareBitmap(int width, int height) {
-        return width > 0 && height > 0 && ((long) width * (long) height) <= MAX_PREPARE_PIXELS;
+        return width > 0 && height > 0
+                && width <= MAX_PREPARE_DIM && height <= MAX_PREPARE_DIM
+                && ((long) width * (long) height) <= MAX_PREPARE_PIXELS;
     }
 
     public static void prepareDecodedBitmap(Bitmap bitmap) {
@@ -622,6 +932,129 @@ public final class SmoothScrolling {
         if (!shouldPrepareBitmap(bitmap.getWidth(), bitmap.getHeight())) return;
         try {
             bitmap.prepareToDraw();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Native BitmapFactory inScaled downscaling (Le5/a;.a)
+    // ------------------------------------------------------------------
+
+    static boolean applyInScaledDownscale(BitmapFactory.Options opts, int srcW, int srcH, int rotation,
+                                          int targetW, int targetH, boolean cropScaleType) {
+        if (opts == null || srcW <= 0 || srcH <= 0 || targetW <= 0 || targetH <= 0) {
+            return false;
+        }
+        int effW = srcW;
+        int effH = srcH;
+        if (rotation % 180 != 0) {
+            effW = srcH;
+            effH = srcW;
+        }
+        int sample = Math.max(1, opts.inSampleSize);
+        int subW = Math.max(1, effW / sample);
+        int subH = Math.max(1, effH / sample);
+        float scaleW = (float) targetW / (float) subW;
+        float scaleH = (float) targetH / (float) subH;
+        float scale = cropScaleType ? Math.max(scaleW, scaleH) : Math.min(scaleW, scaleH);
+        if (scale < IN_SCALED_MIN_RATIO || scale >= IN_SCALED_MAX_RATIO) {
+            return false;
+        }
+        if (Math.abs(targetW - subW * scale) <= 0.5f && targetW < subW) {
+            opts.inScaled = true;
+            opts.inDensity = subW;
+            opts.inTargetDensity = targetW;
+        } else if (Math.abs(targetH - subH * scale) <= 0.5f && targetH < subH) {
+            opts.inScaled = true;
+            opts.inDensity = subH;
+            opts.inTargetDensity = targetH;
+        } else {
+            int targetD = Math.max(1, Math.round(scale * 1000f));
+            if (targetD >= 1000) return false;
+            opts.inScaled = true;
+            opts.inDensity = 1000;
+            opts.inTargetDensity = targetD;
+        }
+        return true;
+    }
+
+    public static void configureDecodeOptions(BitmapFactory.Options opts, Object imageFileInfo, Object decodingInfo) {
+        if (!isEnabled() || opts == null || imageFileInfo == null || decodingInfo == null) return;
+        try {
+            Method scaleTypeM = sDecodeInfoScaleType;
+            if (scaleTypeM == null || scaleTypeM.getDeclaringClass() != decodingInfo.getClass()) {
+                scaleTypeM = decodingInfo.getClass().getMethod("h");
+                sDecodeInfoScaleType = scaleTypeM;
+            }
+            Object scaleType = scaleTypeM.invoke(decodingInfo);
+            if (scaleType instanceof Enum) {
+                int ord = ((Enum<?>) scaleType).ordinal();
+                String name = ((Enum<?>) scaleType).name();
+                if (ord == 0 || ord == 1 || "NONE".equals(name) || "NONE_SAFE".equals(name)) {
+                    return;
+                }
+            }
+
+            Field sizeField = sImageFileInfoSizeField;
+            if (sizeField == null || sizeField.getDeclaringClass() != imageFileInfo.getClass()) {
+                sizeField = imageFileInfo.getClass().getDeclaredField("a");
+                sizeField.setAccessible(true);
+                sImageFileInfoSizeField = sizeField;
+            }
+            Object srcSize = sizeField.get(imageFileInfo);
+            if (srcSize == null) return;
+
+            Method widthM = sImageSizeWidth;
+            Method heightM = sImageSizeHeight;
+            if (widthM == null || heightM == null || widthM.getDeclaringClass() != srcSize.getClass()) {
+                widthM = srcSize.getClass().getMethod("b");
+                heightM = srcSize.getClass().getMethod("a");
+                sImageSizeWidth = widthM;
+                sImageSizeHeight = heightM;
+            }
+            int srcW = (Integer) widthM.invoke(srcSize);
+            int srcH = (Integer) heightM.invoke(srcSize);
+
+            int rotation = 0;
+            Field exifField = sImageFileInfoExifField;
+            if (exifField == null || exifField.getDeclaringClass() != imageFileInfo.getClass()) {
+                exifField = imageFileInfo.getClass().getDeclaredField("b");
+                exifField.setAccessible(true);
+                sImageFileInfoExifField = exifField;
+            }
+            Object exif = exifField.get(imageFileInfo);
+            if (exif != null) {
+                Field rotField = sExifRotationField;
+                if (rotField == null || rotField.getDeclaringClass() != exif.getClass()) {
+                    rotField = exif.getClass().getDeclaredField("a");
+                    rotField.setAccessible(true);
+                    sExifRotationField = rotField;
+                }
+                rotation = rotField.getInt(exif);
+            }
+
+            Method targetSizeM = sDecodeInfoTargetSize;
+            if (targetSizeM == null || targetSizeM.getDeclaringClass() != decodingInfo.getClass()) {
+                targetSizeM = decodingInfo.getClass().getMethod("j");
+                sDecodeInfoTargetSize = targetSizeM;
+            }
+            Object targetSize = targetSizeM.invoke(decodingInfo);
+            if (targetSize == null) return;
+            int targetW = (Integer) widthM.invoke(targetSize);
+            int targetH = (Integer) heightM.invoke(targetSize);
+
+            boolean crop = false;
+            Method viewScaleM = sDecodeInfoViewScaleType;
+            if (viewScaleM == null || viewScaleM.getDeclaringClass() != decodingInfo.getClass()) {
+                viewScaleM = decodingInfo.getClass().getMethod("k");
+                sDecodeInfoViewScaleType = viewScaleM;
+            }
+            Object viewScale = viewScaleM.invoke(decodingInfo);
+            if (viewScale instanceof Enum) {
+                crop = "CROP".equals(((Enum<?>) viewScale).name());
+            }
+
+            applyInScaledDownscale(opts, srcW, srcH, rotation, targetW, targetH, crop);
         } catch (Throwable ignored) {
         }
     }
