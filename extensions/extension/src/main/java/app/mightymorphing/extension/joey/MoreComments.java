@@ -58,18 +58,73 @@ public final class MoreComments {
             int gone = 0;
             int unreadable = 0;
             String firstFailure = null;
-            for (String child : params.children) {
+            java.util.List<String> childList = new java.util.ArrayList<>(params.children);
+            java.util.Map<String, Reply> prefetchedReplies = new java.util.HashMap<>();
+            for (int ci = 0; ci < childList.size(); ci++) {
+                String child = childList.get(ci);
                 if (seen.contains(child)) continue;
                 JSONObject comment = bulk.get(child);
                 if (comment == null) {
-                    if (stop || requests >= MAX_REQUESTS) {
-                        if (requests >= MAX_REQUESTS) capped = true;
-                        deferred.add(child);
-                        continue;
+                    Reply reply = prefetchedReplies.remove(child);
+                    if (reply == null) {
+                        if (stop || requests >= MAX_REQUESTS) {
+                            if (requests >= MAX_REQUESTS) capped = true;
+                            deferred.add(child);
+                            continue;
+                        }
+                        if (bulkTried) {
+                            // Batch remaining unresolved children concurrently across TurboLoader's pool.
+                            java.util.List<String> batchIds = new java.util.ArrayList<>();
+                            int batchLimit = Math.min(MAX_REQUESTS - requests, 8);
+                            for (int bj = ci; bj < childList.size() && batchIds.size() < batchLimit; bj++) {
+                                String cand = childList.get(bj);
+                                if (!seen.contains(cand) && !bulk.containsKey(cand) && !prefetchedReplies.containsKey(cand)) {
+                                    batchIds.add(cand);
+                                }
+                            }
+                            if (batchIds.size() > 1 && TurboLoader.isEnabled()) {
+                                java.util.concurrent.ExecutorService pool = TurboLoader.moreChildrenPool();
+                                java.util.List<java.util.concurrent.Future<Reply>> futures =
+                                        new java.util.ArrayList<>(batchIds.size());
+                                for (String bid : batchIds) {
+                                    final String targetUrl = focusedUrl(url, postId, bid, params.sort, params.profileImg);
+                                    requests++;
+                                    futures.add(pool.submit(() -> get(client, request, targetUrl)));
+                                }
+                                for (int fi = 0; fi < batchIds.size(); fi++) {
+                                    try {
+                                        Reply fetched = futures.get(fi).get(12, java.util.concurrent.TimeUnit.SECONDS);
+                                        if (fetched != null) {
+                                            prefetchedReplies.put(batchIds.get(fi), fetched);
+                                        }
+                                    } catch (java.util.concurrent.ExecutionException ee) {
+                                        if (ee.getCause() instanceof RateLimit.Limited) {
+                                            stop = true;
+                                            break;
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                reply = prefetchedReplies.remove(child);
+                                if (reply == null) {
+                                    if (stop) {
+                                        deferred.add(child);
+                                    } else {
+                                        failed++;
+                                    }
+                                    continue;
+                                }
+                            } else {
+                                requests++;
+                                reply = get(client, request,
+                                        focusedUrl(url, postId, child, params.sort, params.profileImg));
+                            }
+                        } else {
+                            requests++;
+                            reply = get(client, request,
+                                    focusedUrl(url, postId, child, params.sort, params.profileImg));
+                        }
                     }
-                    requests++;
-                    Reply reply = get(client, request,
-                            focusedUrl(url, postId, child, params.sort, params.profileImg));
                     lastReply = reply;
                     if (reply.code < 200 || reply.code >= 300) {
                         if (firstFailure == null) {
@@ -230,6 +285,21 @@ public final class MoreComments {
     }
 
     /** Remembers the post a thread was opened for, so a lookup that names only a comment can be placed. */
+    static void rememberUrl(URL url) {
+        if (url == null) return;
+        try {
+            remember(url);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Most recently opened post ID (without t3_ prefix), or null. */
+    static String recentPostId() {
+        synchronized (RECENT) {
+            return RECENT.peekFirst();
+        }
+    }
+
     private static void remember(URL url) {
         String post = null;
         String[] parts = url.getPath().split("/");

@@ -1,7 +1,7 @@
 {
-  "created_at": "2027-01-01T08:04:29",
-  "description": "## 2.2.20 — Joey Extended Patches\n\nFixes the media info pill showing all videos as `GIF` and restores full **Video details** (codec, frame rate, audio stream, and local file size).\n\n### Bug Fix in 2.2.20\n* **Accurate video vs GIF detection (`ImageMetadata.java`, `MediaPatch.kt`):** Stops reading Joey's `RedditVideoCacheGuy` cache flag (`Lab/c;.D:Z`) as `isGif`, classifies ExoPlayer media using audio track + original/stream URL rules, and hooks `ExoPrepareMediaFingerprint` (`Lab/c;.e1`) to preserve prepared URIs and local file sizes for pre-downloaded MP4s.",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.20/patches-2.2.20.mpp",
+  "created_at": "2027-01-01T08:22:51",
+  "description": "## 2.2.21 — Joey Extended Patches\n\nFull post, comment & comment-GIF turbo speed upgrade:\n* **Pre-parsed JSON + instant touch-down prefetch:** Pre-parses prefetched JSON responses on background threads (skipping Jackson parsing on tap), triggers urgent comment fetches on `ACTION_DOWN` and `fb.b.k()`, matches exact cold-start comment sort, and adds an optional 95 ms snappy screen open animation.\n* **Page-1 feed cache, scoped invalidation & parallel `morechildren`:** Caches page-1 feeds & multireddits, clears feeds on pull-to-refresh, keeps unrelated comment threads cached when voting/saving/hiding posts, keeps up to 7 `HomeActivity` tabs warm, syncs `MoreComments.rememberUrl()` on cache hits, and parallelizes remaining `/api/morechildren` fetches.\n* **Comment GIF turbo pipeline:** Pre-warms top comment GIFs straight from background comment JSON prefetch, raises `FastImageLoader` HTTP/2 concurrency to `128/32` with shared DNS cache & Reddit headers, adds a dedicated 4-thread poster pool, upgrades Tenor/RedGIFs `ExternalPreview` to HTTP/2 with cached tokens & prefetching, and fixes the `morphe-video-frame.mp4` temp-file race.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.21/patches-2.2.21.mpp",
   "signature_download_url": "",
-  "version": "2.2.20"
+  "version": "2.2.21"
 }

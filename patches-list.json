@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "2.2.20",
+  "version": "2.2.21",
   "patches": [
     {
       "name": "Arctic Shift restore",
@@ -552,7 +552,7 @@
     },
     {
       "name": "Turbo post & comment loading",
-      "description": "Maximizes post and comment loading speed (prioritizing latency over battery/RAM): 8-thread parallel loader pool, HTTP/2 + larger OkHttp3 connection pools + cached IPv4-first DNS with TLS pre-warming, removes JRAW pacing sleeps when quota is healthy, eliminates the 250 ms comment start delay, paginates 18 posts ahead, fast-starts ExoPlayer (250 ms playback buffer), and adds a bounded RAM LRU cache with in-flight coalescing and rate-limit-budgeted predictive next-page & comment prefetching. Toggleable in Morphe Settings - Performance.",
+      "description": "Maximizes post, comment & comment-GIF loading speed (prioritizing latency over battery/RAM): 8-thread parallel loader & morechildren pool, HTTP/2 + larger OkHttp3 pools + shared IPv4-first DNS cache with TLS pre-warming, zero JRAW pacing sleeps when quota is healthy, 0 ms comment start delay, ACTION_DOWN + submission-open urgent prefetch, background Jackson JsonNode pre-parsing, page-1 & next-page feed cache + scoped mutation invalidation, 7-tab ViewPager retention, comment GIF pre-warming during thread prefetch, 18-post pagination, 250 ms ExoPlayer fast-start, and optional 95 ms snappy screen open animation. Toggleable in Morphe Settings - Performance.",
       "default": true,
       "category": null,
       "compatiblePackages": [

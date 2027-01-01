@@ -146,6 +146,17 @@ public final class FastImageLoader {
         }
     }
 
+    /**
+     * Fetches text/JSON/HTML over the shared HTTP/2 OkHttp3 client (with transparent gzip and DNS cache).
+     * Returns {@code null} when OkHttp3 is unavailable or a non-2xx / transport error occurs so callers can fall back.
+     */
+    static String fetchTextHttp2(String url, String authorization, int maxBytes) {
+        if (!isHttpUrl(url)) return null;
+        OkHttpTransport transport = getTransport();
+        if (transport == null) return null;
+        return transport.fetchText(url, authorization, maxBytes);
+    }
+
     static InputStream fetchStream(Transport transport, String url, int requestedThreads, File tempDir)
             throws IOException {
         return fetchStream(transport, url, url, requestedThreads, tempDir);
@@ -1006,9 +1017,21 @@ public final class FastImageLoader {
             this.mCloseResp = respClass.getMethod("close");
 
             // Fresh builder — intentionally NOT derived from zd.r1.k(), which forces Connection: close.
-            Object pool = cPool.newInstance(8, 60L, TimeUnit.SECONDS);
+            Object pool = cPool.newInstance(20, 300L, TimeUnit.SECONDS);
+            Object dispatcher = cDispatcher.newInstance();
+            mSetMaxRequests.invoke(dispatcher, 128);
+            mSetMaxRequestsPerHost.invoke(dispatcher, 32);
             Object builder = cBuilder.newInstance();
             mConnectionPool.invoke(builder, pool);
+            mDispatcher.invoke(builder, dispatcher);
+            try {
+                Class<?> dnsClass = Class.forName("okhttp3.Dns", true, cl);
+                Object dnsProxy = TurboLoader.createDnsProxyFor(cl);
+                if (dnsProxy != null) {
+                    builderClass.getMethod("dns", dnsClass).invoke(builder, dnsProxy);
+                }
+            } catch (Throwable ignored) {
+            }
             mConnectTimeout.invoke(builder, 10L, TimeUnit.SECONDS);
             mReadTimeout.invoke(builder, 20L, TimeUnit.SECONDS);
             mWriteTimeout.invoke(builder, 15L, TimeUnit.SECONDS);
@@ -1058,6 +1081,59 @@ public final class FastImageLoader {
             }
         }
 
+        String fetchText(String url, String authorization, int maxBytes) {
+            Object resp = null;
+            try {
+                Object rb = cReqBuilder.newInstance();
+                mUrl.invoke(rb, url);
+                String host = extractHost(url);
+                if (host != null && (host.contains("redd.it") || host.contains("redditmedia"))) {
+                    mReqHeader.invoke(rb, "User-Agent", "Mozilla/5.0");
+                    mReqHeader.invoke(rb, "Referer", "https://www.reddit.com/");
+                } else {
+                    mReqHeader.invoke(rb, "User-Agent", "Joey");
+                }
+                if (authorization != null && !authorization.isEmpty()) {
+                    mReqHeader.invoke(rb, "Authorization", authorization);
+                }
+                Object req = mBuildReq.invoke(rb);
+                Object call = mNewCall.invoke(h2Client, req);
+                resp = mExecute.invoke(call);
+                int code = (Integer) mCode.invoke(resp);
+                if (code / 100 != 2) {
+                    return null;
+                }
+                Object body = mBody.invoke(resp);
+                if (body == null) return "";
+                InputStream in = (InputStream) mByteStream.invoke(body);
+                if (in == null) return "";
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                int limit = maxBytes > 0 ? maxBytes : (2 * 1024 * 1024);
+                try {
+                    while ((n = in.read(buf)) > 0 && out.size() < limit) {
+                        out.write(buf, 0, Math.min(n, limit - out.size()));
+                    }
+                } finally {
+                    try {
+                        in.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return out.toString("UTF-8");
+            } catch (Throwable ignored) {
+                return null;
+            } finally {
+                if (resp != null) {
+                    try {
+                        mCloseResp.invoke(resp);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+
         @Override
         public HttpResponseHandle execute(String url, String rangeHeader, boolean forceHttp11)
                 throws IOException {
@@ -1065,6 +1141,13 @@ public final class FastImageLoader {
                 Object client = forceHttp11 ? getChunkClient() : h2Client;
                 Object rb = cReqBuilder.newInstance();
                 mUrl.invoke(rb, url);
+                String host = extractHost(url);
+                if (host != null && (host.contains("redd.it") || host.contains("redditmedia"))) {
+                    mReqHeader.invoke(rb, "User-Agent", "Mozilla/5.0");
+                    mReqHeader.invoke(rb, "Referer", "https://www.reddit.com/");
+                } else {
+                    mReqHeader.invoke(rb, "User-Agent", "Joey");
+                }
                 mReqHeader.invoke(rb, "Accept-Encoding", "identity");
                 if (rangeHeader != null) {
                     mReqHeader.invoke(rb, "Range", rangeHeader);

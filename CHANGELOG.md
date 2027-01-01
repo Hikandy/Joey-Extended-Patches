@@ -5,6 +5,20 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.21](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.20...v2.2.21) (2027-01-01)
+
+### Performance & Media
+* **Full Post, Comment & Comment-GIF Turbo Speed Upgrade (`TurboLoadingPatch.kt`, `TurboLoader.java`, `CommentMedia.java`, `FastImageLoader.java`, `ExternalPreview.java`, `MoreComments.java`, `PredictiveBack.java`):**
+  * **Background Jackson `JsonNode` pre-parsing (`RestResponse.<init>`):** Pre-parses prefetched JSON responses on background threads via `x7.a.a()` and hands the ready `JsonNode` straight to JRAW via `TurboLoader.parseJsonOrCached()`, cutting post/comment open CPU parse wait to `~0 ms`.
+  * **Smart scoped mutation invalidation & dedup fix:** Upvoting/saving/hiding a post no longer wipes unrelated prefetched comment threads in RAM (`/api/hide` clears feeds only; `/api/vote`/`/api/save` only clear the target post + feeds), and `invalidateAllComments()` / `invalidateAllFeeds()` now clear matching `RECENT_PREFETCHED` dedup entries.
+  * **Page-1 feed & multireddit cache + pull-to-refresh invalidation + 7 warm tabs:** Caches page-1 feeds (`60 s` TTL, including `/m/` multireddits), invalidates cached feeds on `x8.b.F()`, and sets `HomeActivity`'s `ViewPager` offscreen limit to `3` (up to 7 warm tabs).
+  * **Cold-start sort match, `ACTION_DOWN` + submission-open urgent prefetch & wider lookahead:** Matches `Ln9/j;.h` exact comment sort on cold start, triggers urgent comment fetches on finger touch-down (`RecyclerView.OnItemTouchListener`) and `fb.b.k()`, allows initial `dy == 0` viewport prefetch, raises feed comment prefetch from `3` → `6` posts (`64` entries / `12 MB` RAM LRU / `18` prefetches per 30 s), routes deep-link `ja.h$m0.a` onto the parallel pool, and parallelizes remaining `/api/morechildren` fetches across `TurboLoader`'s pool.
+  * **`MoreComments.rememberUrl()` sync on cache hits:** Keeps `MoreComments.RECENT` updated even when `/comments/{id}` is served straight from RAM or coalesced in flight.
+  * **Comment GIF turbo pipeline:** Pre-warms top 6 comment GIFs directly from `TurboLoader`'s background comment JSON prefetch (`prewarmFromCommentJson`), upgrades `FastImageLoader`'s HTTP/2 client to `Dispatcher(128, 32)` + `20` idle sockets (`5 min`) + shared IPv4-first DNS cache + Reddit `User-Agent`/`Referer` headers, adds a dedicated 4-thread `POSTER_POOL` (`PREDECODED_ANIM` `16` → `24`), routes `ExternalPreview` (Tenor/RedGIFs/Streamable) through HTTP/2 with a 128-entry LRU + cached RedGIFs v2 token + lookahead prefetch, and fixes the `morphe-video-frame.mp4` temp-file race.
+  * **Optional `95 ms` snappy screen open animation (`morphe_turbo_open`):** Shortens post & media open glides while keeping native Predictive Back swipe-close intact (toggleable in Morphe Settings → Performance).
+
+---
+
 ## [2.2.20](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.19...v2.2.20) (2027-01-01)
 
 ### Bug Fixes

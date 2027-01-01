@@ -620,6 +620,22 @@ public final class MemoryLeakGuardTest {
                 "listener=" + listenerRef.get() + " rv=" + rvRef.get()
                         + " data=" + dataRef.get() + " state=" + stateRef.get()
                         + " size=" + map.size());
+
+        WeakHashMap<Object, Boolean> touchMap =
+                (WeakHashMap<Object, Boolean>) staticField(cls, "TOUCH_PREFETCH_ATTACHED").get(null);
+        Object fakeTouchRv = allocate("android.view.View");
+        synchronized (touchMap) {
+            touchMap.put(fakeTouchRv, Boolean.TRUE);
+        }
+        WeakReference<Object> touchRvRef = new WeakReference<>(fakeTouchRv);
+        fakeTouchRv = null;
+        boolean touchOk = awaitGc(touchRvRef);
+        synchronized (touchMap) {
+            touchOk = touchOk && touchMap.isEmpty();
+        }
+        if (touchOk) pass("GC: TurboLoader.TOUCH_PREFETCH_ATTACHED collects RecyclerView key");
+        else fail("GC: TurboLoader.TOUCH_PREFETCH_ATTACHED",
+                "rv=" + touchRvRef.get() + " size=" + touchMap.size());
     }
 
     private static List<Class<?>> loadExtensionClasses(Path classesDir) throws Exception {

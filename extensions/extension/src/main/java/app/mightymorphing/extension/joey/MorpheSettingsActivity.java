@@ -370,18 +370,25 @@ public final class MorpheSettingsActivity extends Activity {
             if (MorpheSettings.turboLoadingControls()) {
                 boolean turboOn = TurboLoader.isEnabled(activity);
                 View prefetchRow = toggleRow(activity, "Predictive post & comment prefetch",
-                        "Prefetches next feed page and upcoming post comments ahead of tap (rate-limit budgeted)",
+                        "Prefetches next feed page, upcoming post comments & top comment GIFs ahead of tap (rate-limit budgeted)",
                         TurboLoader.isPrefetchEnabled(activity),
                         (btn, checked) -> TurboLoader.setPrefetchEnabled(activity, checked));
+                View fastOpenRow = toggleRow(activity, "Snappy screen open animation",
+                        "Shortens post & media open transition to a fluid 95 ms glide while keeping Predictive Back swipe-close intact",
+                        TurboLoader.isFastOpenEnabled(activity),
+                        (btn, checked) -> TurboLoader.setFastOpenEnabled(activity, checked));
                 setRowEnabled(prefetchRow, turboOn);
+                setRowEnabled(fastOpenRow, turboOn);
                 perfCard.addView(toggleRow(activity, "Turbo post & comment loading",
-                        "8-thread loader pool, HTTP/2 + cached DNS, no pacing sleeps, 0 ms comment start delay, RAM response cache, and fast ExoPlayer start (higher battery/RAM use)",
+                        "8-thread pool, HTTP/2 + shared DNS, 0 ms pacing/delay, pre-parsed JSON, page-1 feed cache, GIF pre-warming, 7 warm tabs & fast ExoPlayer start",
                         turboOn,
                         (btn, checked) -> {
                             TurboLoader.setEnabled(activity, checked);
                             setRowEnabled(prefetchRow, checked);
+                            setRowEnabled(fastOpenRow, checked);
                         }));
                 perfCard.addView(prefetchRow);
+                perfCard.addView(fastOpenRow);
             }
             if (MorpheSettings.mediaEnhancementControls()) {
                 perfCard.addView(toggleRow(activity, "Smooth scrolling",

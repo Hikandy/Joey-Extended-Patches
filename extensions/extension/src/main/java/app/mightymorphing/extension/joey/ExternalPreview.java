@@ -10,7 +10,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -23,6 +26,18 @@ final class ExternalPreview {
     private static final Pattern YOUTUBE = Pattern.compile(
             "(?:youtube\\.com/(?:watch\\?v=|embed/|shorts/)|youtu\\.be/)([A-Za-z0-9_-]{11})");
     private static final Pattern GIPHY = Pattern.compile("(?:/gifs/|/media/)(?:[\\w-]+-)?([A-Za-z0-9]+)(?:/|$)");
+
+    private static final int MAX_RESOLVED_CACHE = 128;
+    private static final long REDGIFS_TOKEN_TTL_MS = 6L * 60L * 60L * 1000L;
+    private static final Map<String, ExternalPreview> RESOLVED_CACHE =
+            Collections.synchronizedMap(new LinkedHashMap<String, ExternalPreview>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, ExternalPreview> eldest) {
+                    return size() > MAX_RESOLVED_CACHE;
+                }
+            });
+    private static volatile String sRedgifsToken;
+    private static volatile long sRedgifsTokenExpiresAtMs;
 
     final List<String> images = new ArrayList<>();
     final boolean play;
@@ -76,14 +91,27 @@ final class ExternalPreview {
                 || freeimage(href);
     }
 
+    static ExternalPreview getCached(String href) {
+        if (href == null || href.isEmpty()) return null;
+        return RESOLVED_CACHE.get(href);
+    }
+
     static ExternalPreview fetch(String href) {
+        if (href == null || href.isEmpty()) return null;
+        ExternalPreview cached = RESOLVED_CACHE.get(href);
+        if (cached != null && !cached.images.isEmpty()) return cached;
         try {
             if (imgurAlbum(href) != null) return null;
             String lower = href.toLowerCase();
-            if (lower.contains("redgifs.com/") || lower.contains("gfycat.com/")) return redgifs(href);
-            if (lower.contains("streamable.com/")) return streamable(href);
-            if (lower.contains("tenor.com/")) return tenor(href);
-            if (freeimage(href)) return freeimagePreview(href);
+            ExternalPreview preview = null;
+            if (lower.contains("redgifs.com/") || lower.contains("gfycat.com/")) preview = redgifs(href);
+            else if (lower.contains("streamable.com/")) preview = streamable(href);
+            else if (lower.contains("tenor.com/")) preview = tenor(href);
+            else if (freeimage(href)) preview = freeimagePreview(href);
+            if (preview != null && !preview.images.isEmpty()) {
+                RESOLVED_CACHE.put(href, preview);
+            }
+            return preview;
         } catch (Throwable ignored) {
         }
         return null;
@@ -148,13 +176,41 @@ final class ExternalPreview {
         return preview;
     }
 
+    private static long nowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
+
+    private static String getRedgifsToken(boolean forceRefresh) throws Exception {
+        long now = nowMs();
+        String cached = sRedgifsToken;
+        if (!forceRefresh && cached != null && !cached.isEmpty() && now < sRedgifsTokenExpiresAtMs) {
+            return cached;
+        }
+        String tokenBody = http("https://api.redgifs.com/v2/auth/temporary", null);
+        if (tokenBody == null || tokenBody.isEmpty()) return "";
+        String token = new JSONObject(tokenBody).optString("token", "");
+        if (!token.isEmpty()) {
+            sRedgifsToken = token;
+            sRedgifsTokenExpiresAtMs = now + REDGIFS_TOKEN_TTL_MS;
+        }
+        return token;
+    }
+
     private static ExternalPreview redgifs(String href) throws Exception {
         String id = lastSegment(href);
         if (id.isEmpty()) return null;
-        String tokenBody = http("https://api.redgifs.com/v2/auth/temporary", null);
-        String token = new JSONObject(tokenBody).optString("token", "");
+        String token = getRedgifsToken(false);
         if (token.isEmpty()) return null;
         String gifBody = http("https://api.redgifs.com/v2/gifs/" + id, "Bearer " + token);
+        if (gifBody == null || gifBody.isEmpty()) {
+            // Token may have expired or been invalidated; retry once with a fresh token.
+            sRedgifsToken = null;
+            sRedgifsTokenExpiresAtMs = 0L;
+            token = getRedgifsToken(true);
+            if (token.isEmpty()) return null;
+            gifBody = http("https://api.redgifs.com/v2/gifs/" + id, "Bearer " + token);
+            if (gifBody == null || gifBody.isEmpty()) return null;
+        }
         JSONObject urls = new JSONObject(gifBody).getJSONObject("gif").getJSONObject("urls");
         String poster = first(urls, "poster", "thumbnail", "jpg");
         if (poster.isEmpty()) return null;
@@ -207,6 +263,10 @@ final class ExternalPreview {
     }
 
     private static String http(String url, String authorization) throws Exception {
+        String fast = FastImageLoader.fetchTextHttp2(url, authorization, 2 * 1024 * 1024);
+        if (fast != null) {
+            return fast;
+        }
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(20000);

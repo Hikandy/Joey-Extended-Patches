@@ -59,17 +59,19 @@ public final class TurboLoader {
     private static final String PREFS = "mighty_morphing";
     static final String KEY_TURBO_ENABLED = "turbo_loading_enabled";
     static final String KEY_TURBO_PREFETCH = "turbo_loading_prefetch";
+    static final String KEY_TURBO_FAST_OPEN = "turbo_loading_fast_open";
 
-    static final int MAX_CACHE_ENTRIES = 48;
-    static final int MAX_TOTAL_CHARS = 8_000_000;
+    static final int MAX_CACHE_ENTRIES = 64;
+    static final int MAX_TOTAL_CHARS = 12_000_000;
     static final long COMMENT_TTL_MS = 120_000L;
+    static final long FEED_FIRST_TTL_MS = 60_000L;
     static final long FEED_NEXT_TTL_MS = 90_000L;
     static final long DNS_TTL_MS = 10L * 60L * 1000L;
     static final int MAX_DNS_HOSTS = 128;
-    static final int MAX_PREFETCHES_PER_WINDOW = 12;
+    static final int MAX_PREFETCHES_PER_WINDOW = 18;
     static final long PREFETCH_WINDOW_MS = 30_000L;
     static final long PREFETCH_DEDUP_TTL_MS = 120_000L;
-    static final int MAX_DEDUP_KEYS = 128;
+    static final int MAX_DEDUP_KEYS = 160;
     static final int PREFETCH_MIN_REMAINING = 41; // skip when <= 40
     static final int PACE_LOW_REMAINING_THRESHOLD = 15;
     static final int PACE_LOW_PER_MINUTE = 60;
@@ -82,7 +84,7 @@ public final class TurboLoader {
     static final int EXO_REBUFFER_MS = 500;
     static final long IN_FLIGHT_WAIT_MS = 6_000L;
     static final long SCROLL_DEBOUNCE_MS = 180L;
-    static final int MAX_FEED_POST_PREFETCH = 3;
+    static final int MAX_FEED_POST_PREFETCH = 6;
 
     private static final String[] WARMUP_DNS_HOSTS = {
             "oauth.reddit.com",
@@ -108,11 +110,13 @@ public final class TurboLoader {
     static final int KIND_NONE = 0;
     static final int KIND_COMMENT_THREAD = 1;
     static final int KIND_FEED_NEXT_PAGE = 2;
+    static final int KIND_FEED_FIRST_PAGE = 3;
 
     // Only process-lifetime application context (allowlisted in MemoryLeakGuardTest).
     private static volatile Context sAppContext;
     private static volatile Boolean sEnabled;
     private static volatile Boolean sPrefetchEnabled;
+    private static volatile Boolean sFastOpenEnabled;
     private static volatile boolean sPrefsWatched;
     private static final SharedPreferences.OnSharedPreferenceChangeListener PREFS_WATCH =
             (sp, key) -> {
@@ -121,6 +125,9 @@ public final class TurboLoader {
                 }
                 if (key == null || KEY_TURBO_PREFETCH.equals(key)) {
                     sPrefetchEnabled = null;
+                }
+                if (key == null || KEY_TURBO_FAST_OPEN.equals(key)) {
+                    sFastOpenEnabled = null;
                 }
             };
 
@@ -158,15 +165,33 @@ public final class TurboLoader {
 
     // Scroll debounce state keyed weakly on listener object (no strong UI/View references).
     static final WeakHashMap<Object, ScrollState> SCROLL_STATES = new WeakHashMap<>();
+    // Tracks RecyclerViews with touch-down instant prefetch listener attached (Boolean value = leak-safe).
+    static final WeakHashMap<Object, Boolean> TOUCH_PREFETCH_ATTACHED = new WeakHashMap<>();
+
+    // Pre-parsed Jackson JsonNode handoff slot for RestResponse.<init> on the calling thread.
+    static final class PreParsedSlot {
+        final String body;
+        final Object node;
+
+        PreParsedSlot(String body, Object node) {
+            this.body = body;
+            this.node = node;
+        }
+    }
+
+    private static final ThreadLocal<PreParsedSlot> PRE_PARSED_SLOT = new ThreadLocal<>();
 
     // Cached reflection handles.
     private static volatile Class<?> sHeadersBuilderClass;
     private static volatile Method sHeadersBuilderAdd;
     private static volatile Method sHeadersBuilderBuild;
     private static volatile Constructor<?> sJrawResponseCtor;
+    private static volatile Method sJacksonParseMethod;
+    private static volatile Field sResponseJsonField;
     private static volatile Method sRequestUrl;
     private static volatile Method sRequestMethod;
     private static volatile Method sRequestHeaders;
+    private static volatile Method sRequestBody;
     private static volatile Method sResponseCode;
     private static volatile Method sResponseHeaders;
     private static volatile Method sResponseBody;
@@ -242,6 +267,34 @@ public final class TurboLoader {
         }
     }
 
+    public static boolean isFastOpenEnabled() {
+        Boolean cached = sFastOpenEnabled;
+        if (cached != null) return cached;
+        Context ctx = appContext();
+        return ctx == null || isFastOpenEnabled(ctx);
+    }
+
+    public static boolean isFastOpenEnabled(Context context) {
+        Boolean cached = sFastOpenEnabled;
+        if (cached != null) return cached;
+        if (context == null) return true;
+        boolean value = watchedPrefs(context).getBoolean(KEY_TURBO_FAST_OPEN, true);
+        sFastOpenEnabled = value;
+        return value;
+    }
+
+    public static void setFastOpenEnabled(Context context, boolean enabled) {
+        sFastOpenEnabled = enabled;
+        if (context != null) {
+            watchedPrefs(context).edit().putBoolean(KEY_TURBO_FAST_OPEN, enabled).apply();
+        }
+    }
+
+    static Context appContext() {
+        Context ctx = sAppContext;
+        return ctx != null ? ctx : ModernUi.getContext();
+    }
+
     private static SharedPreferences watchedPrefs(Context context) {
         Context app = context.getApplicationContext();
         SharedPreferences sp = (app != null ? app : context)
@@ -269,6 +322,7 @@ public final class TurboLoader {
             sAppContext = app != null ? app : context;
             boolean enabled = isEnabled(sAppContext);
             isPrefetchEnabled(sAppContext);
+            isFastOpenEnabled(sAppContext);
             if (enabled) {
                 prefetchPool().execute(() -> {
                     for (String host : WARMUP_DNS_HOSTS) {
@@ -344,6 +398,46 @@ public final class TurboLoader {
                 loaderPool().execute(command);
             }
         };
+    }
+
+    static ThreadPoolExecutor moreChildrenPool() {
+        return loaderPool();
+    }
+
+    static Object createDnsProxyFor(ClassLoader cl) {
+        if (!isEnabled()) return null;
+        try {
+            Class<?> dnsCls = Class.forName("okhttp3.Dns", true, cl);
+            return createCachedDnsProxy(dnsCls);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Hooked at end of HomeActivity.f4(Bundle) to keep more subreddit tabs warm in RAM. */
+    public static void configureHomeActivity(android.app.Activity homeActivity) {
+        if (!isEnabled() || homeActivity == null) return;
+        try {
+            Field pagerField = findField(homeActivity.getClass(), "T0");
+            if (pagerField == null) return;
+            Object pager = pagerField.get(homeActivity);
+            if (pager == null) return;
+            pager.getClass().getMethod("setOffscreenPageLimit", int.class).invoke(pager, 3);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Runs legacy AsyncTask.execute() calls (e.g. deep-link submission loader ja.h$m0) on the parallel pool. */
+    public static <P> android.os.AsyncTask<P, ?, ?> executeAsyncTaskOnPool(
+            android.os.AsyncTask<P, ?, ?> task, P[] params) {
+        if (task == null) return null;
+        if (isEnabled()) {
+            try {
+                return task.executeOnExecutor(loaderPool(), params);
+            } catch (Throwable ignored) {
+            }
+        }
+        return task.execute(params);
     }
 
     private static ThreadPoolExecutor loaderPool() {
@@ -693,7 +787,7 @@ public final class TurboLoader {
             if (url == null) return null;
             String method = String.valueOf(getRequestMethod(request));
             if (!"GET".equalsIgnoreCase(method)) {
-                onMutationRequest(url);
+                onMutationRequest(request, url);
                 return null;
             }
 
@@ -705,6 +799,9 @@ public final class TurboLoader {
             String key = canonicalKey(sAccountKey, url);
             CachedReply cached = getCached(key, nowMs());
             if (cached != null) {
+                if (kind == KIND_COMMENT_THREAD) {
+                    MoreComments.rememberUrl(url);
+                }
                 return buildJrawResponse(request, cached);
             }
 
@@ -720,6 +817,9 @@ public final class TurboLoader {
                     coalesced = getCached(key, nowMs());
                 }
                 if (coalesced != null) {
+                    if (kind == KIND_COMMENT_THREAD) {
+                        MoreComments.rememberUrl(url);
+                    }
                     return buildJrawResponse(request, coalesced);
                 }
             }
@@ -753,13 +853,23 @@ public final class TurboLoader {
             String message = String.valueOf(getResponseMessage(response));
             String proto = normalizeProtocol(String.valueOf(getResponseProtocol(response)));
             Object sanitized = sanitizeHeaders(headers);
+            Object parsedNode = getResponseJsonNode(response);
             String key = canonicalKey(sAccountKey, url);
 
             if (kind == KIND_COMMENT_THREAD) {
                 learnCommentParams(url);
-                putCached(key, new CachedReply(body, sanitized, code, message, proto, nowMs() + COMMENT_TTL_MS));
+                putCached(key, new CachedReply(body, sanitized, code, message, proto, nowMs() + COMMENT_TTL_MS, parsedNode));
+                if (isPrefetchEnabled()) {
+                    final String threadBody = body;
+                    try {
+                        prefetchPool().execute(() -> CommentMedia.prewarmFromCommentJson(appContext(), threadBody));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } else if (kind == KIND_FEED_FIRST_PAGE) {
+                putCached(key, new CachedReply(body, sanitized, code, message, proto, nowMs() + FEED_FIRST_TTL_MS, parsedNode));
             } else if (kind == KIND_FEED_NEXT_PAGE) {
-                putCached(key, new CachedReply(body, sanitized, code, message, proto, nowMs() + FEED_NEXT_TTL_MS));
+                putCached(key, new CachedReply(body, sanitized, code, message, proto, nowMs() + FEED_NEXT_TTL_MS, parsedNode));
             }
 
             if (isFeed && isPrefetchEnabled()) {
@@ -783,6 +893,81 @@ public final class TurboLoader {
             if (postId != null && !postId.isEmpty()) {
                 invalidatePostComments(postId);
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Hooked at index 0 of x8.b.F() (feed pull-to-refresh / sort reset). */
+    public static void onFeedRefresh() {
+        try {
+            invalidateAllFeeds();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Hooked at end of ja.s.f(RecyclerView, x8.b) for ACTION_DOWN instant comment prefetch. */
+    public static void attachFeedTouchPrefetch(Object recyclerView, Object dataSource) {
+        if (recyclerView == null || dataSource == null) return;
+        try {
+            synchronized (TOUCH_PREFETCH_ATTACHED) {
+                if (TOUCH_PREFETCH_ATTACHED.put(recyclerView, Boolean.TRUE) != null) return;
+            }
+            Class<?> rvCls = recyclerView.getClass();
+            Class<?> listenerCls = Class.forName(
+                    "androidx.recyclerview.widget.RecyclerView$r", true, rvCls.getClassLoader());
+            final WeakReference<Object> dataRef = new WeakReference<>(dataSource);
+            Object listenerProxy = Proxy.newProxyInstance(
+                    rvCls.getClassLoader(),
+                    new Class<?>[]{listenerCls},
+                    (proxy, method, args) -> {
+                        String mName = method.getName();
+                        if ("toString".equals(mName)) return "TurboFeedTouchPrefetch";
+                        if ("hashCode".equals(mName)) return System.identityHashCode(proxy);
+                        if ("equals".equals(mName)) return args != null && args.length == 1 && proxy == args[0];
+                        if (method.getReturnType() == boolean.class
+                                && args != null && args.length == 2
+                                && args[1] instanceof android.view.MotionEvent) {
+                            android.view.MotionEvent ev = (android.view.MotionEvent) args[1];
+                            if (isEnabled() && ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                                onFeedTouchDown(args[0], dataRef.get(), ev.getX(), ev.getY());
+                            }
+                            return Boolean.FALSE;
+                        }
+                        return null;
+                    });
+            rvCls.getMethod("addOnItemTouchListener", listenerCls).invoke(recyclerView, listenerProxy);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void onFeedTouchDown(Object rv, Object dataSource, float x, float y) {
+        if (rv == null || dataSource == null || !isEnabled()) return;
+        try {
+            Object child = rv.getClass().getMethod("findChildViewUnder", float.class, float.class)
+                    .invoke(rv, x, y);
+            if (child == null) return;
+            int pos = (Integer) rv.getClass().getMethod("getChildAdapterPosition", android.view.View.class)
+                    .invoke(rv, child);
+            if (pos < 0) return;
+            Object item = dataSource.getClass().getMethod("h", int.class).invoke(dataSource, pos);
+            Class<?> subCls = getSubmissionClass();
+            if (item != null && (subCls == null || subCls.isInstance(item))) {
+                onSubmissionOpening(item);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Hooked at index 0 of fb.b.k(...) and called on ACTION_DOWN to start comment fetch immediately. */
+    public static void onSubmissionOpening(Object submission) {
+        if (!isEnabled() || submission == null) return;
+        try {
+            String postId = readSubmissionId(submission);
+            if (postId == null || postId.isEmpty()) return;
+            String sort = resolveCommentSort(submission);
+            String url = buildCommentUrl(postId, sort, sLearnedCommentParams);
+            final String acct = sAccountKey;
+            loaderPool().execute(() -> prefetchUrlUrgent(acct, url, KIND_COMMENT_THREAD));
         } catch (Throwable ignored) {
         }
     }
@@ -850,7 +1035,7 @@ public final class TurboLoader {
 
     /** Hooked at end of ja.s$b.onScrolled(RecyclerView, int, int). */
     public static void onFeedScrolled(Object listener, Object recyclerView, int dy) {
-        if (!isEnabled() || !isPrefetchEnabled() || dy == 0 || listener == null || recyclerView == null) {
+        if (!isEnabled() || !isPrefetchEnabled() || listener == null || recyclerView == null) {
             return;
         }
         try {
@@ -862,6 +1047,10 @@ public final class TurboLoader {
             ScrollState state;
             synchronized (SCROLL_STATES) {
                 state = SCROLL_STATES.get(listener);
+                // Allow initial layout pass (dy == 0) once before ignoring stationary callbacks.
+                if (dy == 0 && state != null && state.lastFirstVisible >= 0) {
+                    return;
+                }
                 if (state == null) {
                     state = new ScrollState(listener);
                     SCROLL_STATES.put(listener, state);
@@ -880,6 +1069,7 @@ public final class TurboLoader {
         Object rv;
         Object dataSource;
         int prevFirst;
+        int prevLast;
         ScrollState state;
         synchronized (SCROLL_STATES) {
             state = SCROLL_STATES.get(listener);
@@ -888,6 +1078,7 @@ public final class TurboLoader {
             rv = state.rvRef != null ? state.rvRef.get() : null;
             dataSource = state.dataSourceRef != null ? state.dataSourceRef.get() : null;
             prevFirst = state.lastFirstVisible;
+            prevLast = state.lastLastVisible;
         }
         if (rv == null || dataSource == null || !isEnabled() || !isPrefetchEnabled()) return;
 
@@ -896,7 +1087,7 @@ public final class TurboLoader {
             if (range == null) return;
             int first = range[0];
             int last = range[1];
-            if (first < 0 || first == prevFirst) return;
+            if (first < 0 || (first == prevFirst && last == prevLast)) return;
 
             synchronized (SCROLL_STATES) {
                 state.lastFirstVisible = first;
@@ -987,18 +1178,25 @@ public final class TurboLoader {
             }
         }
         List<PostRef> posts = extractFeedPosts(body, MAX_FEED_POST_PREFETCH);
+        String defaultSortEnum = rawDefaultCommentSortName();
         for (PostRef post : posts) {
             if (!acct.equals(sAccountKey)) return;
-            String sort = (post.suggestedSort != null && !post.suggestedSort.isEmpty())
-                    ? post.suggestedSort
-                    : defaultCommentSort();
+            String sort = resolvePrefetchSort(defaultSortEnum, post.suggestedSort);
             String commentUrl = buildCommentUrl(post.id, sort, sLearnedCommentParams);
             prefetchUrl(acct, commentUrl, KIND_COMMENT_THREAD);
         }
     }
 
     private static void prefetchUrl(String acct, String urlStr, int kind) {
-        if (!isEnabled() || !isPrefetchEnabled() || !acct.equals(sAccountKey)) return;
+        prefetchUrlInternal(acct, urlStr, kind, false);
+    }
+
+    private static void prefetchUrlUrgent(String acct, String urlStr, int kind) {
+        prefetchUrlInternal(acct, urlStr, kind, true);
+    }
+
+    private static void prefetchUrlInternal(String acct, String urlStr, int kind, boolean urgent) {
+        if (!isEnabled() || (!urgent && !isPrefetchEnabled()) || !acct.equals(sAccountKey)) return;
         WeakReference<Object> clientRef = sJrawClientRef;
         Object client = clientRef != null ? clientRef.get() : null;
         if (client == null) return;
@@ -1014,7 +1212,14 @@ public final class TurboLoader {
         String key = canonicalKey(acct, url);
         long now = nowMs();
         if (getCached(key, now) != null) return;
-        if (!tryAcquirePrefetchBudget(key, now)) return;
+        if (urgent) {
+            if (isExternalRateLimitBlocked() || now < sCooldownUntilMs
+                    || (sLastRemaining >= 0 && sLastRemaining <= PACE_LOW_REMAINING_THRESHOLD)) {
+                return;
+            }
+        } else {
+            if (!tryAcquirePrefetchBudget(key, now)) return;
+        }
 
         InFlightSlot slot = new InFlightSlot();
         if (IN_FLIGHT.putIfAbsent(key, slot) != null) {
@@ -1052,11 +1257,22 @@ public final class TurboLoader {
                         String msg = String.valueOf(resp.getClass().getMethod("message").invoke(resp));
                         String proto = normalizeProtocol(
                                 String.valueOf(resp.getClass().getMethod("protocol").invoke(resp)));
-                        long ttl = kind == KIND_COMMENT_THREAD ? COMMENT_TTL_MS : FEED_NEXT_TTL_MS;
+                        long ttl = kind == KIND_COMMENT_THREAD
+                                ? COMMENT_TTL_MS
+                                : (kind == KIND_FEED_FIRST_PAGE ? FEED_FIRST_TTL_MS : FEED_NEXT_TTL_MS);
+                        Object parsedNode = tryPreParseJsonNode(text);
                         CachedReply reply = new CachedReply(
-                                text, sanitizeHeaders(respHeaders), code, msg, proto, nowMs() + ttl);
+                                text, sanitizeHeaders(respHeaders), code, msg, proto, nowMs() + ttl, parsedNode);
                         slot.reply = reply;
                         putCached(key, reply);
+                        if (kind == KIND_COMMENT_THREAD && isPrefetchEnabled()) {
+                            final String threadText = text;
+                            try {
+                                prefetchPool().execute(() ->
+                                        CommentMedia.prewarmFromCommentJson(appContext(), threadText));
+                            } catch (Throwable ignored) {
+                            }
+                        }
                     }
                 }
             } finally {
@@ -1161,8 +1377,8 @@ public final class TurboLoader {
             }
             return KIND_COMMENT_THREAD;
         }
-        if (isFeedListingPath(lower) && hasQueryParam(url.getQuery(), "after")) {
-            return KIND_FEED_NEXT_PAGE;
+        if (isFeedListingPath(lower)) {
+            return hasQueryParam(url.getQuery(), "after") ? KIND_FEED_NEXT_PAGE : KIND_FEED_FIRST_PAGE;
         }
         return KIND_NONE;
     }
@@ -1186,6 +1402,9 @@ public final class TurboLoader {
             return false;
         }
         return p.startsWith("/r/")
+                || p.startsWith("/m/")
+                || p.startsWith("/me/m/")
+                || p.contains("/m/")
                 || p.startsWith("/user/")
                 || p.startsWith("/u/")
                 || p.equals("/hot")
@@ -1301,20 +1520,36 @@ public final class TurboLoader {
         return sb.toString();
     }
 
-    private static String defaultCommentSort() {
+    /** Matches Joey's Ln9/j;.h(Submission) exactly so cold-start prefetches hit the cache. */
+    static String resolvePrefetchSort(String defaultSortEnumName, String postSuggestedSort) {
+        if (defaultSortEnumName == null || defaultSortEnumName.isEmpty()
+                || "suggested".equalsIgnoreCase(defaultSortEnumName)) {
+            if (postSuggestedSort != null && !postSuggestedSort.isEmpty()) {
+                return postSuggestedSort.toLowerCase(Locale.ROOT);
+            }
+            return "confidence";
+        }
+        if ("blank".equalsIgnoreCase(defaultSortEnumName)) {
+            return "confidence";
+        }
+        return defaultSortEnumName.toLowerCase(Locale.ROOT);
+    }
+
+    private static String rawDefaultCommentSortName() {
         try {
             Class<?> mbb = Class.forName("mb.b");
             Object inst = mbb.getMethod("j").invoke(null);
             Object sortEnum = mbb.getMethod("h").invoke(inst);
             if (sortEnum instanceof Enum) {
-                String name = ((Enum<?>) sortEnum).name().toLowerCase(Locale.ROOT);
-                if (!"suggested".equals(name) && !"blank".equals(name)) {
-                    return name;
-                }
+                return ((Enum<?>) sortEnum).name();
             }
         } catch (Throwable ignored) {
         }
-        return "confidence";
+        return null;
+    }
+
+    private static String defaultCommentSort() {
+        return resolvePrefetchSort(rawDefaultCommentSortName(), null);
     }
 
     private static int defaultCommentLimit() {
@@ -1488,14 +1723,21 @@ public final class TurboLoader {
         final String message;
         final String protocol;
         final long expiresAtMs;
+        final Object parsedJsonNode;
 
         CachedReply(String body, Object sanitizedHeaders, int code, String message, String protocol, long expiresAtMs) {
+            this(body, sanitizedHeaders, code, message, protocol, expiresAtMs, null);
+        }
+
+        CachedReply(String body, Object sanitizedHeaders, int code, String message, String protocol,
+                    long expiresAtMs, Object parsedJsonNode) {
             this.body = body;
             this.sanitizedHeaders = sanitizedHeaders;
             this.code = code;
             this.message = message;
             this.protocol = protocol;
             this.expiresAtMs = expiresAtMs;
+            this.parsedJsonNode = parsedJsonNode;
         }
     }
 
@@ -1551,12 +1793,129 @@ public final class TurboLoader {
     }
 
     static void onMutationRequest(URL url) {
+        onMutationRequest(null, url);
+    }
+
+    static void onMutationRequest(Object request, URL url) {
         if (url == null || url.getPath() == null) return;
-        String lower = url.getPath().toLowerCase(Locale.ROOT);
+        String body = request != null ? readRequestBodyText(request) : null;
+        onMutationInternal(url.getPath(), url.getQuery(), body);
+    }
+
+    static void onMutationRequestForTest(String path, String formBody) {
+        onMutationInternal(path, null, formBody);
+    }
+
+    private static void onMutationInternal(String path, String query, String formBody) {
+        if (path == null) return;
+        String lower = path.toLowerCase(Locale.ROOT);
+        boolean isMutation = false;
         for (String m : MUTATION_PATHS) {
             if (lower.contains(m)) {
-                invalidateAllComments();
+                isMutation = true;
+                break;
+            }
+        }
+        if (!isMutation) return;
+
+        if (lower.contains("/api/hide") || lower.contains("/api/unhide")) {
+            invalidateAllFeeds();
+            return;
+        }
+
+        String target = extractMutationTargetFullname(query, formBody);
+        if (lower.contains("/api/vote") || lower.contains("/api/save") || lower.contains("/api/unsave")) {
+            if (target != null && target.startsWith("t3_") && target.length() > 3) {
+                invalidatePostComments(target.substring(3));
+                invalidateAllFeeds();
                 return;
+            }
+            if (target != null && target.startsWith("t1_")) {
+                String recent = MoreComments.recentPostId();
+                if (recent != null && !recent.isEmpty()) {
+                    invalidatePostComments(recent);
+                } else {
+                    invalidateAllComments();
+                }
+                return;
+            }
+            invalidateAllFeeds();
+            return;
+        }
+
+        // Comment/edit/delete mutations.
+        if (target != null && target.startsWith("t3_") && target.length() > 3) {
+            invalidatePostComments(target.substring(3));
+            return;
+        }
+        String recent = MoreComments.recentPostId();
+        if (recent != null && !recent.isEmpty()) {
+            invalidatePostComments(recent);
+        } else {
+            invalidateAllComments();
+        }
+    }
+
+    private static String extractMutationTargetFullname(String query, String formBody) {
+        String[] sources = {formBody, query};
+        String[] keys = {"id", "thing_id", "parent"};
+        for (String src : sources) {
+            if (src == null || src.isEmpty()) continue;
+            for (String pair : src.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = urlDecode(pair.substring(0, eq));
+                for (String targetKey : keys) {
+                    if (targetKey.equals(k)) {
+                        String v = urlDecode(pair.substring(eq + 1)).trim();
+                        if (!v.isEmpty()) return v;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String readRequestBodyText(Object request) {
+        try {
+            Method bodyM = sRequestBody;
+            if (bodyM == null) {
+                bodyM = request.getClass().getMethod("b");
+                sRequestBody = bodyM;
+            }
+            Object body = bodyM.invoke(request);
+            if (body == null) return null;
+            for (Field f : body.getClass().getDeclaredFields()) {
+                if (f.getType() != byte[].class) continue;
+                f.setAccessible(true);
+                byte[] bytes = (byte[]) f.get(body);
+                if (bytes != null && bytes.length > 0) {
+                    return new String(bytes, StandardCharsets.UTF_8);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static void invalidateAllFeeds() {
+        synchronized (CACHE_LOCK) {
+            Iterator<Map.Entry<String, CachedReply>> it = RESPONSE_CACHE.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, CachedReply> e = it.next();
+                if (!e.getKey().contains("/comments/")) {
+                    sTotalCacheChars -= e.getValue().body.length();
+                    it.remove();
+                }
+            }
+            if (sTotalCacheChars < 0) sTotalCacheChars = 0;
+        }
+        synchronized (BUDGET_LOCK) {
+            Iterator<String> it = RECENT_PREFETCHED.keySet().iterator();
+            while (it.hasNext()) {
+                if (!it.next().contains("/comments/")) {
+                    it.remove();
+                }
             }
         }
     }
@@ -1598,6 +1957,14 @@ public final class TurboLoader {
                 }
             }
             if (sTotalCacheChars < 0) sTotalCacheChars = 0;
+        }
+        synchronized (BUDGET_LOCK) {
+            Iterator<String> it = RECENT_PREFETCHED.keySet().iterator();
+            while (it.hasNext()) {
+                if (it.next().contains("/comments/")) {
+                    it.remove();
+                }
+            }
         }
     }
 
@@ -1749,14 +2116,82 @@ public final class TurboLoader {
             ctor.setAccessible(true);
             sJrawResponseCtor = ctor;
         }
-        return ctor.newInstance(
-                request,
-                reply.body,
-                reply.sanitizedHeaders,
-                reply.code,
-                reply.message,
-                reply.protocol
-        );
+        if (reply.parsedJsonNode != null) {
+            PRE_PARSED_SLOT.set(new PreParsedSlot(reply.body, reply.parsedJsonNode));
+        }
+        try {
+            return ctor.newInstance(
+                    request,
+                    reply.body,
+                    reply.sanitizedHeaders,
+                    reply.code,
+                    reply.message,
+                    reply.protocol
+            );
+        } finally {
+            PRE_PARSED_SLOT.remove();
+        }
+    }
+
+    static void setPreParsedSlotForTest(String body, Object node) {
+        if (node == null) PRE_PARSED_SLOT.remove();
+        else PRE_PARSED_SLOT.set(new PreParsedSlot(body, node));
+    }
+
+    /**
+     * Hooked into net.dean.jraw.http.m.<init> in place of Lx7/a;->a(String).
+     * Returns a background-pre-parsed Jackson JsonNode on cache hits, bypassing CPU parsing on tap.
+     */
+    public static Object parseJsonOrCached(String body) throws Exception {
+        PreParsedSlot slot = PRE_PARSED_SLOT.get();
+        if (slot != null) {
+            PRE_PARSED_SLOT.remove();
+            if (slot.node != null && (slot.body == body || (body != null && body.equals(slot.body)))) {
+                return slot.node;
+            }
+        }
+        Method parseM = getJacksonParseMethod();
+        try {
+            return parseM.invoke(null, body);
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            Throwable cause = ite.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw ite;
+        }
+    }
+
+    static Object tryPreParseJsonNode(String body) {
+        if (body == null || body.isEmpty()) return null;
+        try {
+            Method parseM = getJacksonParseMethod();
+            return parseM.invoke(null, body);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method getJacksonParseMethod() throws Exception {
+        Method m = sJacksonParseMethod;
+        if (m == null) {
+            Class<?> cls = Class.forName("x7.a");
+            m = cls.getMethod("a", String.class);
+            sJacksonParseMethod = m;
+        }
+        return m;
+    }
+
+    private static Object getResponseJsonNode(Object resp) {
+        try {
+            Field f = sResponseJsonField;
+            if (f == null) {
+                f = findField(resp.getClass(), "c");
+                sResponseJsonField = f;
+            }
+            return f != null ? f.get(resp) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static String normalizeProtocol(String raw) {

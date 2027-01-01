@@ -112,6 +112,7 @@ public final class CommentMedia {
     };
     private static final ExecutorService LOADER = idlePool(3);
     private static final ExecutorService MEDIA_POOL = priorityIdlePool(8);
+    private static final ExecutorService POSTER_POOL = priorityIdlePool(4);
     private static final AtomicLong TASK_SEQ = new AtomicLong();
     private static final AtomicInteger BIND_GEN = new AtomicInteger();
     private static final int TAG_BIND_GEN = 0x4d4f0118;
@@ -139,7 +140,7 @@ public final class CommentMedia {
             return Math.max(1, value.getByteCount());
         }
     };
-    private static final LruCache<String, Drawable> PREDECODED_ANIM = new LruCache<>(16);
+    private static final LruCache<String, Drawable> PREDECODED_ANIM = new LruCache<>(24);
 
     private static volatile boolean sPrefetchReflectDone;
     private static volatile Field sFragDataF;
@@ -203,6 +204,10 @@ public final class CommentMedia {
 
     private static void submitMedia(int priority, Runnable action) {
         MEDIA_POOL.execute(new PriorityTask(priority, action));
+    }
+
+    private static void submitPoster(int priority, Runnable action) {
+        POSTER_POOL.execute(new PriorityTask(priority, action));
     }
 
     private static Map<String, Boolean> lruBoolMap(int maxEntries) {
@@ -1188,7 +1193,7 @@ public final class CommentMedia {
                 Log.i(TAG, "video http " + code);
                 return null;
             }
-            File file = new File(context.getCacheDir(), "morphe-video-frame.mp4");
+            File file = File.createTempFile("morphe-video-frame-", ".mp4", context.getCacheDir());
             try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
                 byte[] buf = new byte[16 * 1024];
                 int total = 0;
@@ -1198,7 +1203,9 @@ public final class CommentMedia {
                     total += n;
                 }
             }
-            return file.length() > 0 ? file : null;
+            if (file.length() > 0) return file;
+            file.delete();
+            return null;
         } catch (Throwable t) {
             Log.i(TAG, "video http failed " + t.getClass().getSimpleName());
             return null;
@@ -1411,6 +1418,22 @@ public final class CommentMedia {
                 int w = toInt(meta[1]);
                 int h = toInt(meta[2]);
                 String href = Uri.decode(meta[3]);
+
+                if (unresolved && !href.isEmpty()) {
+                    ExternalPreview cachedExt = ExternalPreview.getCached(href);
+                    if (cachedExt != null && cachedExt.images.size() == 1) {
+                        String resolvedUrl = cachedExt.images.get(0);
+                        if (resolvedUrl != null && !resolvedUrl.isEmpty()) {
+                            url = resolvedUrl;
+                            gif = cachedExt.animate;
+                            playLink = cachedExt.play;
+                            unresolved = false;
+                            if (gif && isDirectGif(resolvedUrl)) {
+                                PARSED_GIF_BY_HREF.put(href, resolvedUrl);
+                            }
+                        }
+                    }
+                }
 
                 int start = text.getSpanStart(span);
                 int end = text.getSpanEnd(span);
@@ -2093,12 +2116,11 @@ public final class CommentMedia {
             TextView tv = view.get();
             final long limit = tv == null ? 50L * 1024 * 1024 : MorpheSettings.mediaLimitBytes(tv.getContext());
             submitMedia(0, () -> loadUrl(url, decodeH, animated, markPlay, limit));
-            // LIFO queue: submit fast static poster AFTER the full GIF so it pops first and renders
-            // immediately while another worker streams & decodes the full animated GIF.
+            // Run fast static poster fetch on the dedicated poster pool so heavy GIF decodes never stall it.
             if (animated && CACHE.get(url + "#" + limit) == null) {
                 String posterUrl = POSTER_BY_URL.get(url);
                 if (posterUrl != null && !posterUrl.isEmpty()) {
-                    submitMedia(0, () -> loadTempPoster(posterUrl, decodeH, limit));
+                    submitPoster(0, () -> loadTempPoster(posterUrl, decodeH, limit));
                 }
             }
         }
@@ -2661,6 +2683,8 @@ public final class CommentMedia {
                             ExternalPreview ext = ExternalPreview.immediate(href);
                             if (ext != null && !ext.images.isEmpty()) {
                                 enqueueSinglePrefetch(ext.images.get(0), ext.animate, limit, decodeH);
+                            } else if (ExternalPreview.needsFetch(href)) {
+                                enqueueExternalPrefetch(href, limit, decodeH);
                             }
                         }
                         if (QUEUED_PREFETCH.get() >= MAX_QUEUED_PREFETCH) return;
@@ -2686,6 +2710,180 @@ public final class CommentMedia {
         }
     }
 
+    static final class GifSeed {
+        final String url;
+        final String posterUrl;
+        final boolean gif;
+
+        GifSeed(String url, String posterUrl, boolean gif) {
+            this.url = url;
+            this.posterUrl = posterUrl;
+            this.gif = gif;
+        }
+    }
+
+    private static final Pattern JSON_GIPHY_KEY = Pattern.compile("\"giphy\\|([A-Za-z0-9]+)\"");
+    private static final Pattern JSON_GIPHY_URL = Pattern.compile(
+            "giphy\\.com(?:/|\\\\/)*(?:media(?:/|\\\\/)+(?:v1\\.[^/\"\\\\]+(?:/|\\\\/))?|gifs(?:/|\\\\/)+(?:[\\w-]+-)?)([A-Za-z0-9]+)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern JSON_META_GIF = Pattern.compile(
+            "\"gif\"\\s*:\\s*\"(https?(?::|\\\\:)(?://|\\\\/\\\\/)[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern JSON_META_PREVIEW_U = Pattern.compile(
+            "\"x\"\\s*:\\s*(\\d+)\\s*,\\s*\"u\"\\s*:\\s*\"(https?[^\"\\s]+)\"|\"u\"\\s*:\\s*\"(https?[^\"\\s]+)\"\\s*,\\s*\"x\"\\s*:\\s*(\\d+)",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Pure-Java scanner that extracts top inline comment GIFs from a raw Reddit comment listing JSON
+     * (no org.json dependency) so TurboLoader can pre-warm them during background thread prefetch.
+     */
+    static List<GifSeed> extractTopCommentGifSeeds(String json, int maxCount, int sdkInt) {
+        if (json == null || json.isEmpty() || maxCount <= 0) {
+            return Collections.emptyList();
+        }
+        // Skip past the first listing (post metadata) when a two-element [post, comments] array is present.
+        int searchFrom = json.indexOf("\"kind\":\"t1\"");
+        int searchSpaced = json.indexOf("\"kind\": \"t1\"");
+        int start;
+        if (searchFrom < 0 && searchSpaced < 0) return Collections.emptyList();
+        if (searchFrom < 0) start = searchSpaced;
+        else if (searchSpaced < 0) start = searchFrom;
+        else start = Math.min(searchFrom, searchSpaced);
+
+        List<GifSeed> out = new ArrayList<>(Math.min(maxCount, 6));
+        Map<String, Boolean> seen = new HashMap<>();
+        int idx = start;
+        int endLimit = Math.min(json.length(), start + 262_144);
+        while (idx < endLimit && out.size() < maxCount) {
+            int p1 = json.indexOf("\"media_metadata\"", idx);
+            int p2 = json.indexOf("giphy.com", idx);
+            int found;
+            if (p1 < 0 && p2 < 0) break;
+            if (p1 < 0) found = p2;
+            else if (p2 < 0) found = p1;
+            else found = Math.min(p1, p2);
+            if (found >= endLimit) break;
+
+            if (found == p1) {
+                String slice = json.substring(found, Math.min(json.length(), found + 8192));
+                Matcher gk = JSON_GIPHY_KEY.matcher(slice);
+                while (gk.find() && out.size() < maxCount) {
+                    String id = gk.group(1);
+                    String inline = giphyInlineUrl(id, sdkInt);
+                    if (seen.put(inline, Boolean.TRUE) == null) {
+                        out.add(new GifSeed(inline, giphyPosterUrl(id), true));
+                    }
+                }
+                if (out.size() < maxCount) {
+                    Matcher gm = JSON_META_GIF.matcher(slice);
+                    String preview = findFirstLargePreviewUrl(slice);
+                    while (gm.find() && out.size() < maxCount) {
+                        String raw = clean(gm.group(1).replace("\\/", "/"));
+                        if (!raw.startsWith("http")) continue;
+                        String giphyId = giphyIdOf(raw);
+                        String inline;
+                        String poster;
+                        if (giphyId != null) {
+                            inline = giphyInlineUrl(giphyId, sdkInt);
+                            poster = (preview != null && !preview.isEmpty() && !preview.equals(inline))
+                                    ? preview : giphyPosterUrl(giphyId);
+                        } else {
+                            inline = raw;
+                            poster = (preview != null && !preview.isEmpty() && !preview.equals(inline))
+                                    ? preview : null;
+                        }
+                        if (seen.put(inline, Boolean.TRUE) == null) {
+                            out.add(new GifSeed(inline, poster, true));
+                        }
+                    }
+                }
+                idx = found + 16;
+            } else {
+                String slice = json.substring(Math.max(start, found - 24), Math.min(json.length(), found + 160));
+                Matcher gu = JSON_GIPHY_URL.matcher(slice);
+                if (gu.find()) {
+                    String id = gu.group(1);
+                    if (id != null && id.length() >= 4 && !id.equalsIgnoreCase("gifs")
+                            && !id.equalsIgnoreCase("media") && !id.equalsIgnoreCase("embed")) {
+                        String inline = giphyInlineUrl(id, sdkInt);
+                        if (seen.put(inline, Boolean.TRUE) == null) {
+                            out.add(new GifSeed(inline, giphyPosterUrl(id), true));
+                        }
+                    }
+                }
+                idx = found + 16;
+            }
+        }
+        return out;
+    }
+
+    private static String findFirstLargePreviewUrl(String slice) {
+        try {
+            Matcher pm = JSON_META_PREVIEW_U.matcher(slice);
+            String fallback = null;
+            while (pm.find()) {
+                String widthStr = pm.group(1) != null ? pm.group(1) : pm.group(4);
+                String rawUrl = pm.group(2) != null ? pm.group(2) : pm.group(3);
+                if (rawUrl == null || rawUrl.isEmpty()) continue;
+                String cleaned = clean(rawUrl.replace("\\/", "/"));
+                if (!cleaned.startsWith("http")) continue;
+                if (fallback == null) fallback = cleaned;
+                int w = toInt(widthStr);
+                if (w >= 320) return cleaned;
+            }
+            return fallback;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Pre-warms top comment GIFs directly from a raw comment listing JSON fetched by TurboLoader. */
+    public static void prewarmFromCommentJson(Context appContext, String commentListingJson) {
+        if (commentListingJson == null || commentListingJson.isEmpty()) return;
+        try {
+            Context ctx = appContext != null ? appContext : ModernUi.getContext();
+            if (ctx != null && !MorpheSettings.inlineComments(ctx)) return;
+            initCacheDir(ctx);
+            List<GifSeed> seeds = extractTopCommentGifSeeds(commentListingJson, 6, Build.VERSION.SDK_INT);
+            if (seeds.isEmpty()) return;
+            long limit = ctx != null ? MorpheSettings.mediaLimitBytes(ctx) : 50L * 1024 * 1024;
+            int decodeH = computeDefaultDecodeH(ctx);
+            for (int i = 0; i < seeds.size(); i++) {
+                GifSeed seed = seeds.get(i);
+                if (seed.posterUrl != null && !seed.posterUrl.isEmpty()) {
+                    POSTER_BY_URL.put(seed.url, seed.posterUrl);
+                }
+                enqueueSinglePrefetch(seed.url, seed.gif, limit, decodeH);
+                if (QUEUED_PREFETCH.get() >= MAX_QUEUED_PREFETCH) return;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void enqueueExternalPrefetch(String href, long limit, int decodeH) {
+        if (href == null || href.isEmpty() || ExternalPreview.getCached(href) != null) return;
+        String dedupKey = "ext|" + href;
+        synchronized (PREFETCHED_URLS) {
+            if (PREFETCHED_URLS.containsKey(dedupKey)) return;
+            PREFETCHED_URLS.put(dedupKey, Boolean.TRUE);
+        }
+        if (QUEUED_PREFETCH.incrementAndGet() > MAX_QUEUED_PREFETCH) {
+            QUEUED_PREFETCH.decrementAndGet();
+            return;
+        }
+        submitMedia(1, () -> {
+            try {
+                ExternalPreview ext = ExternalPreview.fetch(href);
+                if (ext != null && !ext.images.isEmpty()) {
+                    enqueueSinglePrefetch(ext.images.get(0), ext.animate, limit, decodeH);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                QUEUED_PREFETCH.decrementAndGet();
+            }
+        });
+    }
+
     private static void enqueueSinglePrefetch(String url, boolean isGif, long limit, int decodeH) {
         if (url == null || url.isEmpty() || !url.startsWith("http")) return;
         String cacheKey = url + "#" + limit;
@@ -2699,18 +2897,24 @@ public final class CommentMedia {
             QUEUED_PREFETCH.decrementAndGet();
             return;
         }
-        submitMedia(1, () -> {
-            try {
-                if (isGif && POSTER_BITMAPS.get(url) == null) {
-                    String posterUrl = POSTER_BY_URL.get(url);
-                    if (posterUrl != null && !posterUrl.isEmpty()) {
+        // Fetch static poster concurrently on POSTER_POOL so full GIF fetch/decode isn't delayed.
+        if (isGif && POSTER_BITMAPS.get(url) == null) {
+            String posterUrl = POSTER_BY_URL.get(url);
+            if (posterUrl != null && !posterUrl.isEmpty()) {
+                submitPoster(1, () -> {
+                    try {
                         Grab pg = fetch(posterUrl, limit);
                         if (pg != null && pg.bytes != null && !pg.partial) {
                             Bitmap pb = decodePosterBitmap(pg.bytes, decodeH);
                             if (pb != null) POSTER_BITMAPS.put(url, pb);
                         }
+                    } catch (Throwable ignored) {
                     }
-                }
+                });
+            }
+        }
+        submitMedia(1, () -> {
+            try {
                 Grab mg = fetch(url, limit);
                 if (mg != null && mg.bytes != null && !mg.partial) {
                     if (POSTER_BITMAPS.get(url) == null) {

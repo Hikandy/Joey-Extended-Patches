@@ -168,13 +168,32 @@ public final class PredictiveBack {
         }
     }
 
+    private static volatile int sTurboOpenAnimId = -1;
+
     /**
      * Replaces Joey's legacy {@code overridePendingTransition(enter, 0)} / {@code (0, exit)}
      * calls on opaque standard screens so Android's native cross-activity open/close and
      * Predictive Back Shell transitions run cleanly without cuts or post-commit clobbering.
+     * When Turbo fast-open is enabled, uses the snappy 95 ms {@code morphe_turbo_open} glide
+     * on activity open while leaving close/back transitions untouched for native Predictive Back.
      */
     public static void applyActivityTransition(Activity activity, int enterAnim, int exitAnim) {
-        // Intentional no-op.
+        if (enterAnim != 0 && exitAnim == 0 && activity != null) {
+            try {
+                if (TurboLoader.isEnabled(activity) && TurboLoader.isFastOpenEnabled(activity)) {
+                    int animId = sTurboOpenAnimId;
+                    if (animId < 0) {
+                        animId = activity.getResources().getIdentifier(
+                                "morphe_turbo_open", "anim", activity.getPackageName());
+                        sTurboOpenAnimId = animId;
+                    }
+                    if (animId != 0) {
+                        activity.overridePendingTransition(animId, 0);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     static void applyOpaqueWindowBackground(Activity activity) {

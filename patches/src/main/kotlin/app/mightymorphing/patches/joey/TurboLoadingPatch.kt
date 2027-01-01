@@ -5,8 +5,10 @@ import app.mightymorphing.patches.shared.indexOfReference
 import app.mightymorphing.patches.shared.insertAt
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
@@ -116,18 +118,83 @@ private object TurboExoLoadControlFullInitFingerprint : Fingerprint(
     ),
 )
 
+private object TurboFeedAttachScrollFingerprint : Fingerprint(
+    definingClass = "Lja/s;",
+    name = "f",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView;", "Lx8/b;"),
+)
+
+private object TurboFeedResetFingerprint : Fingerprint(
+    definingClass = "Lx8/b;",
+    name = "F",
+    returnType = "V",
+    parameters = emptyList(),
+)
+
+private object TurboOpenSubmissionCommentsFingerprint : Fingerprint(
+    definingClass = "Lfb/b;",
+    name = "k",
+    returnType = "V",
+    parameters = listOf(
+        "Z",
+        "Landroid/content/Context;",
+        "Lnet/dean/jraw/models/Submission;",
+        "Z",
+        "Z",
+        "Lx8/j;",
+        "Ljava/lang/Integer;",
+    ),
+)
+
+private object TurboCommentSubmissionTaskFingerprint : Fingerprint(
+    definingClass = "Lja/h\$m0;",
+    name = "a",
+    returnType = "V",
+    parameters = listOf("Ljava/util/List;", "Lr7/e;"),
+)
+
+private object TurboHomeSetupViewsFingerprint : Fingerprint(
+    definingClass = "Lo/o/joey/Activities/HomeActivity;",
+    name = "f4",
+    returnType = "V",
+    parameters = listOf("Landroid/os/Bundle;"),
+)
+
+private val turboLoadingResources = resourcePatch {
+    compatibleWith(JOEY)
+
+    execute {
+        val anim = get("res").resolve("anim")
+        anim.mkdirs()
+        anim.resolve("morphe_turbo_open.xml").writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <set xmlns:android="http://schemas.android.com/apk/res/android"
+                android:shareInterpolator="true"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:duration="95">
+                <translate android:fromXDelta="4%" android:toXDelta="0%" />
+                <alpha android:fromAlpha="0.0" android:toAlpha="1.0" android:duration="75" />
+            </set>
+            """.trimIndent() + "\n",
+        )
+    }
+}
+
 @Suppress("unused")
 val turboLoadingPatch = bytecodePatch(
     name = "Turbo post & comment loading",
-    description = "Maximizes post and comment loading speed (prioritizing latency over battery/RAM): " +
-        "8-thread parallel loader pool, HTTP/2 + larger OkHttp3 connection pools + cached IPv4-first DNS " +
-        "with TLS pre-warming, removes JRAW pacing sleeps when quota is healthy, eliminates the 250 ms " +
-        "comment start delay, paginates 18 posts ahead, fast-starts ExoPlayer (250 ms playback buffer), " +
-        "and adds a bounded RAM LRU cache with in-flight coalescing and rate-limit-budgeted predictive " +
-        "next-page & comment prefetching. Toggleable in Morphe Settings - Performance.",
+    description = "Maximizes post, comment & comment-GIF loading speed (prioritizing latency over battery/RAM): " +
+        "8-thread parallel loader & morechildren pool, HTTP/2 + larger OkHttp3 pools + shared IPv4-first DNS cache " +
+        "with TLS pre-warming, zero JRAW pacing sleeps when quota is healthy, 0 ms comment start delay, " +
+        "ACTION_DOWN + submission-open urgent prefetch, background Jackson JsonNode pre-parsing, " +
+        "page-1 & next-page feed cache + scoped mutation invalidation, 7-tab ViewPager retention, " +
+        "comment GIF pre-warming during thread prefetch, 18-post pagination, 250 ms ExoPlayer fast-start, " +
+        "and optional 95 ms snappy screen open animation. Toggleable in Morphe Settings - Performance.",
 ) {
     compatibleWith(JOEY)
-    dependsOn(problemReportPatch)
+    dependsOn(problemReportPatch, turboLoadingResources)
     extendWith("extensions/extension.mpe")
 
     execute {
@@ -319,7 +386,77 @@ val turboLoadingPatch = bytecodePatch(
             """,
         )
 
-        // 15. Register toggles in Morphe Settings - Performance.
+        // 15. Bypass Jackson parsing on cached RestResponse.<init> calls using background pre-parsed JsonNode.
+        ResponseBuildFingerprint.method.apply {
+            val parseIdx = indexOfReference(
+                "Lx7/a;->a(Ljava/lang/String;)Lcom/fasterxml/jackson/databind/JsonNode;",
+            )
+            val parseIns = instructions[parseIdx] as? FiveRegisterInstruction
+                ?: throw PatchException("$definingClass->$name has unexpected Lx7/a;->a instruction")
+            val moveIns = instructions.getOrNull(parseIdx + 1) as? OneRegisterInstruction
+                ?: throw PatchException("$definingClass->$name missing move-result-object after Lx7/a;->a")
+            val bodyReg = parseIns.registerC
+            val destReg = moveIns.registerA
+            if (bodyReg > 15 || destReg > 15) {
+                throw PatchException("$definingClass->$name regs out of range: v$bodyReg, v$destReg")
+            }
+            insertAt(
+                parseIdx + 2,
+                "check-cast v$destReg, Lcom/fasterxml/jackson/databind/JsonNode;",
+            )
+            replaceInstruction(
+                parseIdx,
+                "invoke-static {v$bodyReg}, $TURBO->parseJsonOrCached(Ljava/lang/String;)Ljava/lang/Object;",
+            )
+        }
+
+        // 16. Invalidate cached feeds on feed pull-to-refresh / sort reset (x8.b.F).
+        TurboFeedResetFingerprint.method.insertAt(
+            0,
+            "invoke-static {}, $TURBO->onFeedRefresh()V",
+        )
+
+        // 17. ACTION_DOWN touch-down instant comment prefetch on feed RecyclerViews.
+        TurboFeedAttachScrollFingerprint.method.apply {
+            insertAt(
+                instructions.lastIndex,
+                "invoke-static {p1, p2}, $TURBO->attachFeedTouchPrefetch(Ljava/lang/Object;Ljava/lang/Object;)V",
+            )
+        }
+
+        // 18. Urgent comment prefetch as soon as fb.b.k opens a submission's comment screen.
+        TurboOpenSubmissionCommentsFingerprint.method.insertAt(
+            0,
+            "invoke-static {p2}, $TURBO->onSubmissionOpening(Ljava/lang/Object;)V",
+        )
+
+        // 19. Route deep-link submission loader (ja.h$m0.a) onto TurboLoader's parallel pool.
+        TurboCommentSubmissionTaskFingerprint.method.apply {
+            val execIdx = indexOfReference(
+                "Landroid/os/AsyncTask;->execute([Ljava/lang/Object;)Landroid/os/AsyncTask;",
+            )
+            val execIns = instructions[execIdx] as? FiveRegisterInstruction
+                ?: throw PatchException("$definingClass->$name has unexpected AsyncTask.execute instruction")
+            val taskReg = execIns.registerC
+            val paramsReg = execIns.registerD
+            if (taskReg > 15 || paramsReg > 15) {
+                throw PatchException("$definingClass->$name regs out of range: v$taskReg, v$paramsReg")
+            }
+            replaceInstruction(
+                execIdx,
+                "invoke-static {v$taskReg, v$paramsReg}, $TURBO->executeAsyncTaskOnPool(Landroid/os/AsyncTask;[Ljava/lang/Object;)Landroid/os/AsyncTask;",
+            )
+        }
+
+        // 20. Retain more HomeActivity ViewPager tabs offscreen (limit 3 -> up to 7 warm tabs).
+        TurboHomeSetupViewsFingerprint.method.apply {
+            insertAt(
+                instructions.lastIndex,
+                "invoke-static {p0}, $TURBO->configureHomeActivity(Landroid/app/Activity;)V",
+            )
+        }
+
+        // 21. Register toggles in Morphe Settings - Performance.
         SettingsHookFingerprint.method.insertAt(
             0,
             """
