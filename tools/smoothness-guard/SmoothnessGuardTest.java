@@ -128,6 +128,7 @@ public final class SmoothnessGuardTest {
         // Suite B: Live JVM 120 Hz Frame-Budget Micro-Benchmarks & Invariants
         runBenchSmoothScrollingFastPaths();
         runBenchWhatsAppStickersHotPaths();
+        runBenchSettingsSearchHotPaths();
         runTestWhatsAppWorkerIsolation();
 
         System.out.println("\nSmoothnessGuardTest: passed=" + sPassed + " failed=" + sFailed);
@@ -239,7 +240,10 @@ public final class SmoothnessGuardTest {
                 "draw", "getSize", "dragTo", "invalidateDrawable")));
         audited.put("CommentNavigation", new HashSet<>(Collections.singletonList("attachJumpButton")));
         audited.put("WhatsAppStickers", new HashSet<>(Arrays.asList(
-                "onCommentGifLongPress", "onCreateViewerMenu", "onViewerMenuSelected", "isEnabled")));
+                "onCommentGifLongPress", "onCreateViewerMenu", "onViewerMenuSelected", "isEnabled",
+                "onViewerFragmentViewCreated", "onViewerExoStateChanged", "onViewerStaticOrGifLoaded")));
+        audited.put("SettingsSearch", new HashSet<>(Arrays.asList(
+                "attachToJoeySettings", "filterEntries", "pulseHighlightRow")));
 
         String javap = new File(System.getProperty("java.home"), "bin/javap").getAbsolutePath();
         String pkgRel = EXT_PKG.replace('.', File.separatorChar);
@@ -413,8 +417,16 @@ public final class SmoothnessGuardTest {
             issues.add("WhatsAppStickers worker must be 1/1, got " + waExec.getCorePoolSize() + "/" + waExec.getMaximumPoolSize());
         }
 
+        Class<?> ssCls = Class.forName(EXT_PKG + ".SettingsSearch");
+        Method indexerM = ssCls.getDeclaredMethod("indexerForTest");
+        indexerM.setAccessible(true);
+        ThreadPoolExecutor ssExec = (ThreadPoolExecutor) indexerM.invoke(null);
+        if (ssExec.getCorePoolSize() != 1 || ssExec.getMaximumPoolSize() != 1) {
+            issues.add("SettingsSearch indexer must be 1/1, got " + ssExec.getCorePoolSize() + "/" + ssExec.getMaximumPoolSize());
+        }
+
         if (issues.isEmpty()) {
-            pass("Guard 5: SmoothScrolling constants, CommentMedia pools (<=8), and WhatsAppStickers worker (1/1) verified");
+            pass("Guard 5: SmoothScrolling constants, CommentMedia pools (<=8), WhatsAppStickers (1/1), and SettingsSearch (1/1) verified");
         } else {
             fail("Guard 5: worker/constant hygiene failure", String.join("; ", issues));
         }
@@ -507,6 +519,44 @@ public final class SmoothnessGuardTest {
             pass("Bench WhatsAppStickers hot paths: " + BENCH_ITERS + " iters in " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
         } else {
             fail("Bench WhatsAppStickers hot paths", "took " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
+        }
+    }
+
+    private static void runBenchSettingsSearchHotPaths() throws Exception {
+        Class<?> ssCls = Class.forName(EXT_PKG + ".SettingsSearch");
+        Class<?> entryCls = Class.forName(EXT_PKG + ".SettingsSearch$SettingEntry");
+        java.lang.reflect.Constructor<?> ctor = entryCls.getDeclaredConstructor(
+                boolean.class, String.class, String.class, String.class, String.class, String.class);
+        ctor.setAccessible(true);
+        List<Object> entries = new ArrayList<>(150);
+        for (int i = 0; i < 150; i++) {
+            entries.add(ctor.newInstance(
+                    i % 3 == 0,
+                    i % 2 == 0 ? "Media" : "Comments",
+                    "Setting option " + i + (i == 42 ? " WhatsApp sticker export" : ""),
+                    "Description subtitle for toggle number " + i,
+                    i == 42 ? "gif webp animated" : "scroll cache theme font",
+                    null));
+        }
+        Method filterM = ssCls.getDeclaredMethod("filterEntries", List.class, String.class);
+        filterM.setAccessible(true);
+
+        // Warmup
+        for (int i = 0; i < 100; i++) {
+            filterM.invoke(null, entries, "whatsapp sticker");
+        }
+        long startNs = System.nanoTime();
+        int sink = 0;
+        for (int i = 0; i < 2000; i++) {
+            @SuppressWarnings("unchecked")
+            List<Object> hits = (List<Object>) filterM.invoke(null, entries, i % 2 == 0 ? "whatsapp sticker" : "media 42");
+            sink += hits.size();
+        }
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+        if (elapsedMs <= HOT_PATH_BUDGET_MS && sink > 0) {
+            pass("Bench SettingsSearch filterEntries: 2000 queries x 150 entries in " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
+        } else {
+            fail("Bench SettingsSearch filterEntries", "took " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
         }
     }
 

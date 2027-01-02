@@ -5,6 +5,25 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.27](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.26...v2.2.27) (2027-01-02)
+
+### Features
+* **1-tap WhatsApp sticker icon on the media viewer bottom bar (silent media only) (`WhatsAppStickers.java`, `WhatsAppStickerPatch.kt`, `ImageMetadata.java`):**
+  * Added a native-styled sticker icon button right next to **Download** inside `media_viewer_controls_container` across both single posts (`PhotoViewer`) and albums (`BaseAlbumActivity`), in both Modern UI and Classic Joey.
+  * Enabled for **static images, GIFs, and silent looping clips**, and **strictly hidden for any media with sound** (YouTube or ExoPlayer streams with an `audio/*` track). Track inspection runs even when the Media info badge toggle is disabled.
+* **Rolling 30-sticker live WhatsApp pack & instant 1-gesture defaults (`WhatsAppStickers.java`, `MorpheSettingsActivity.java`):**
+  * Switched **Export immediately on GIF long-press** to **ON** by default (`whatsapp_stickers_direct_long_press_v2`).
+  * Enabled **Rolling 30-sticker live pack** by default (`whatsapp_stickers_rolling_pack`): newest stickers always prepend at **#1**, evicting the oldest #31st sticker and bumping a strictly monotonic persisted `next_version` counter (`image_data_version`) + `ContentResolver.notifyChange` so one-time linking covers all future exports without spawning new packs.
+  * Added a 1-tap **Link Joey Stickers to WhatsApp** row in **Morphe Settings → Media** showing live whitelist status.
+* **Unified instant settings search (`SettingsSearch.java`, `MorpheSettings.java`, `MorpheSettingsActivity.java`):**
+  * Added a pinned live search bar at the top of **Joey Settings** searching **both Morphe Settings and all 27 native Joey `SettingActivities/*` screens** (indexed once on a low-priority background daemon thread via `Resources.getLayout` XML parsing), tapping through with auto-scroll & accent highlight pulse.
+  * Added a live in-place filter search bar at the top of **Morphe Settings** that filters cards/rows in `0 ms` (revealing matching dependent sub-rows while preserving original toggle state when cleared).
+
+### Testing & Verification
+* Extended `SmoothnessGuardTest` (`:patches:verifySmoothness`) to audit `onViewerFragmentViewCreated`, `onViewerExoStateChanged`, `onViewerStaticOrGifLoaded`, `SettingsSearch.attachToJoeySettings`, `filterEntries`, `pulseHighlightRow`, `SettingsSearch` worker bounds (`1/1`), and added a `2,000 × 150` `filterEntries` frame-budget micro-benchmark.
+
+---
+
 ## [2.2.26](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.25...v2.2.26) (2027-01-02)
 
 ### Features

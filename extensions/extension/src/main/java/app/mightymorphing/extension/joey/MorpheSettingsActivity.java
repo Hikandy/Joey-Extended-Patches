@@ -67,6 +67,23 @@ public final class MorpheSettingsActivity extends Activity {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setBackgroundColor(canvas);
+
+        TextView noResultsView = new TextView(activity);
+        noResultsView.setTextColor(sub);
+        noResultsView.setTextSize(14);
+        noResultsView.setGravity(Gravity.CENTER);
+        int emptyPad = Math.round(28 * density);
+        noResultsView.setPadding(emptyPad, emptyPad, emptyPad, emptyPad);
+        noResultsView.setVisibility(View.GONE);
+
+        int searchStroke = modernTheme(activity) ? ModernUi.getPalette(activity).outline : 0x44888888;
+        LinearLayout searchBar = SettingsSearch.createSearchBar(activity, "Search Morphe settings\u2026",
+                card, searchStroke, textColor, sub, query -> filterMorpheColumn(column, noResultsView, query));
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        int sm = Math.round(12 * density);
+        sblp.setMargins(sm, Math.round(8 * density), sm, Math.round(4 * density));
+        root.addView(searchBar, sblp);
         if (MorpheSettings.pictureControls()) {
             LinearLayout sheet = new LinearLayout(activity);
             sheet.setOrientation(LinearLayout.VERTICAL);
@@ -521,6 +538,7 @@ public final class MorpheSettingsActivity extends Activity {
                 "Build a report you can read, then send",
                 () -> ProblemReport.show(activity)));
         column.addView(help);
+        column.addView(noResultsView);
 
         ScrollView scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
@@ -534,6 +552,7 @@ public final class MorpheSettingsActivity extends Activity {
     private View sectionTitle(Activity activity, String text) {
         float density = activity.getResources().getDisplayMetrics().density;
         TextView heading = new TextView(activity);
+        heading.setTag(SettingsSearch.TAG_ROW_IS_HEADER, Boolean.TRUE);
         heading.setText(text);
         heading.setTextColor(title);
         heading.setTextSize(13);
@@ -649,12 +668,93 @@ public final class MorpheSettingsActivity extends Activity {
     }
 
     private void setRowEnabled(View row, boolean enabled) {
+        row.setTag(SettingsSearch.TAG_ROW_BASE_VISIBLE, enabled);
         row.setVisibility(enabled ? View.VISIBLE : View.GONE);
         row.setEnabled(enabled);
         if (row instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) row;
             for (int i = 0; i < group.getChildCount(); i++) group.getChildAt(i).setEnabled(enabled);
         }
+    }
+
+    private void filterMorpheColumn(LinearLayout column, TextView noResultsView, String query) {
+        String[] tokens = SettingsSearch.tokenizeQuery(query);
+        boolean searching = tokens.length > 0;
+        int visibleCards = 0;
+        for (int i = 0; i < column.getChildCount(); i++) {
+            View child = column.getChildAt(i);
+            if (child == noResultsView) continue;
+            if (!(child instanceof LinearLayout)) continue;
+            LinearLayout cardView = (LinearLayout) child;
+            if (!searching) {
+                cardView.setVisibility(View.VISIBLE);
+                for (int j = 0; j < cardView.getChildCount(); j++) {
+                    View row = cardView.getChildAt(j);
+                    Object base = row.getTag(SettingsSearch.TAG_ROW_BASE_VISIBLE);
+                    if (base instanceof Boolean) {
+                        row.setVisibility(((Boolean) base) ? View.VISIBLE : View.GONE);
+                    } else {
+                        row.setVisibility(View.VISIBLE);
+                    }
+                }
+                visibleCards++;
+                continue;
+            }
+            String cardHeaderText = "";
+            View headerView = null;
+            int matchedRows = 0;
+            for (int j = 0; j < cardView.getChildCount(); j++) {
+                View row = cardView.getChildAt(j);
+                if (Boolean.TRUE.equals(row.getTag(SettingsSearch.TAG_ROW_IS_HEADER))) {
+                    headerView = row;
+                    if (row instanceof TextView) {
+                        cardHeaderText = String.valueOf(((TextView) row).getText()).toLowerCase(java.util.Locale.US);
+                    }
+                    continue;
+                }
+                String rowText = cardHeaderText + " " + collectViewText(row).toLowerCase(java.util.Locale.US);
+                boolean hit = true;
+                for (String tok : tokens) {
+                    if (!rowText.contains(tok)) {
+                        hit = false;
+                        break;
+                    }
+                }
+                row.setVisibility(hit ? View.VISIBLE : View.GONE);
+                if (hit) matchedRows++;
+            }
+            if (headerView != null) {
+                headerView.setVisibility(matchedRows > 0 ? View.VISIBLE : View.GONE);
+            }
+            cardView.setVisibility(matchedRows > 0 ? View.VISIBLE : View.GONE);
+            if (matchedRows > 0) visibleCards++;
+        }
+        if (searching && visibleCards == 0) {
+            noResultsView.setText("No settings matching \"" + query.trim() + "\"");
+            noResultsView.setVisibility(View.VISIBLE);
+        } else {
+            noResultsView.setVisibility(View.GONE);
+        }
+    }
+
+    private static String collectViewText(View view) {
+        if (view instanceof TextView) {
+            CharSequence cs = ((TextView) view).getText();
+            return cs == null ? "" : cs.toString();
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                String t = collectViewText(vg.getChildAt(i));
+                if (!t.isEmpty()) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append(t);
+                }
+            }
+            return sb.toString();
+        }
+        return "";
     }
 
     private View toggleRow(Activity activity, String titleText, String subtitle, boolean checked,
@@ -1113,24 +1213,40 @@ public final class MorpheSettingsActivity extends Activity {
 
     private void addWhatsAppStickerRows(LinearLayout card, Activity activity) {
         boolean waOn = WhatsAppStickers.isEnabled(activity);
+        boolean linked = WhatsAppStickers.isPrimaryPackWhitelisted(activity);
+        View waLink = actionRow(activity, "Link Joey Stickers to WhatsApp",
+                linked
+                        ? "Linked \u2014 new stickers prepend at #1 in this pack automatically"
+                        : "One-time setup so new stickers sync without adding new packs",
+                () -> WhatsAppStickers.linkPrimaryPack(activity));
         View waDirect = toggleRow(activity, "Export immediately on GIF long-press",
-                "Convert and send to WhatsApp as soon as you long-press a comment GIF without a menu prompt",
+                "Skip the dialog and convert on long-press (always 1-tap in media viewer)",
                 WhatsAppStickers.isDirectLongPress(activity),
                 (btn, checked) -> WhatsAppStickers.setDirectLongPress(activity, checked));
+        View waRolling = toggleRow(activity, "Rolling 30-sticker live pack",
+                "Keep newest 30 stickers in one linked pack so WhatsApp never asks to add a new pack",
+                WhatsAppStickers.isRollingPack(activity),
+                (btn, checked) -> WhatsAppStickers.setRollingPack(activity, checked));
         View waManage = actionRow(activity, "Manage WhatsApp stickers",
                 WhatsAppStickers.summaryText(activity),
                 () -> WhatsAppStickers.showManagerDialog(activity));
+        setRowEnabled(waLink, waOn);
         setRowEnabled(waDirect, waOn);
+        setRowEnabled(waRolling, waOn);
         setRowEnabled(waManage, waOn);
         card.addView(toggleRow(activity, "WhatsApp sticker export",
-                "Export inline comment GIFs (long-press) and post GIFs directly to WhatsApp as animated stickers",
+                "1-tap sticker button in the media viewer (silent media only) and long-press on inline comment GIFs",
                 waOn,
                 (btn, checked) -> {
                     WhatsAppStickers.setEnabled(activity, checked);
+                    setRowEnabled(waLink, checked);
                     setRowEnabled(waDirect, checked);
+                    setRowEnabled(waRolling, checked);
                     setRowEnabled(waManage, checked);
                 }));
+        card.addView(waLink);
         card.addView(waDirect);
+        card.addView(waRolling);
         card.addView(waManage);
     }
 

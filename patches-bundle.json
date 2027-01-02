@@ -1,7 +1,7 @@
 {
-  "created_at": "2027-01-02T12:55:00",
-  "description": "## 2.2.26 — Joey Extended Patches\n\n* **Direct WhatsApp animated sticker export:** Long-press inline comment GIFs (or use `PhotoViewer`'s `⋮` menu / GIF details dialog) to convert and export `512 × 512` Animated WebP stickers directly to WhatsApp and WhatsApp Business on a low-priority background thread. Includes pack manager and direct long-press toggle in **Morphe Settings**.\n* **Automated 120 Hz Smoothness Guard (`:patches:verifySmoothness`):** Added `SmoothnessGuardTest` (wired into `check` and `generatePatchesList` alongside `verifyMemoryLeaks`) to enforce non-blocking UI hot paths, intact `SmoothScrollingPatch` hooks, bounded worker pools, and frame-budget micro-benchmarks on every build.",
-  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.26/patches-2.2.26.mpp",
+  "created_at": "2027-01-02T13:35:00",
+  "description": "## 2.2.27 — Joey Extended Patches\n\n* **1-tap WhatsApp sticker icon in the media viewer bottom bar (silent media only):** Added a native-styled sticker button beside Download in `PhotoViewer` and `BaseAlbumActivity` for static images, GIFs, and silent videos; strictly hidden for videos with sound and YouTube.\n* **Rolling 30-sticker live WhatsApp pack & 1-gesture defaults:** Newest stickers prepend at #1 inside one linked pack (`joey_anim_1`) with a strictly monotonic `image_data_version` counter, plus direct long-press export ON by default and a **Link Joey Stickers to WhatsApp** button in **Morphe Settings**.\n* **Unified instant settings search:** Live search bar in **Joey Settings** (indexes Morphe + all 27 Joey native settings screens on a background thread, with tap-to-scroll & highlight) and live filter bar inside **Morphe Settings**.",
+  "download_url": "https://github.com/Hikandy/Joey-Extended-Patches/releases/download/v2.2.27/patches-2.2.27.mpp",
   "signature_download_url": "",
-  "version": "2.2.26"
+  "version": "2.2.27"
 }

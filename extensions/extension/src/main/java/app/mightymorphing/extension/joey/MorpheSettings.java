@@ -286,6 +286,10 @@ public final class MorpheSettings {
             parent.addView(row, 1);
         } catch (Throwable ignored) {
         }
+        try {
+            SettingsSearch.attachToJoeySettings(activity);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static boolean resizeEnabled(Context context) {
@@ -621,6 +625,16 @@ public final class MorpheSettings {
     /** The home screen sitting behind settings, so a preview can reuse its banner. */
     static View hiddenHome() {
         return openPage == null || openPage.done ? null : openPage.existing;
+    }
+
+    static void openAndHighlight(Activity activity, String highlightTitle) {
+        if (activity == null) return;
+        open(activity);
+        if (highlightTitle == null || highlightTitle.trim().isEmpty()) return;
+        ViewGroup content = activity.findViewById(android.R.id.content);
+        if (content == null || content.getChildCount() == 0) return;
+        View page = content.getChildAt(0);
+        page.postDelayed(() -> SettingsSearch.scrollAndHighlightByText(activity, page, highlightTitle, ACCENT), 120L);
     }
 
     private static void open(Activity activity) {

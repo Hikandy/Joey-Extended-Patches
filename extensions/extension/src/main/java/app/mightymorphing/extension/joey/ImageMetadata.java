@@ -166,6 +166,7 @@ public final class ImageMetadata {
     /** Hooked in Lja/v$a;.run() right before Uri.fromFile(cachedFile). */
     public static void attach(View ssiv, String url, File cachedFile) {
         if (ssiv == null) return;
+        WhatsAppStickers.onViewerStaticOrGifLoaded(ssiv, url, cachedFile);
         Context context = ssiv.getContext();
         if (!MorpheSettings.imageMetadataBadge(context)) return;
 
@@ -257,6 +258,7 @@ public final class ImageMetadata {
     /** Hooked in Lzd/c0;.d(ImageView, File) right after ImageView.setImageDrawable(GifDrawable). */
     public static void attachGif(ImageView imageView, File cachedFile) {
         if (imageView == null) return;
+        WhatsAppStickers.onViewerStaticOrGifLoaded(imageView, null, cachedFile);
         Context context = imageView.getContext();
         if (!MorpheSettings.imageMetadataBadge(context)) return;
         Activity activity = unwrapActivity(context);
@@ -351,6 +353,72 @@ public final class ImageMetadata {
             if (!isViewerActivity(activity)) return;
             exoView.setTag(TAG_EXO_URI, uri);
         } catch (Throwable ignored) {
+        }
+    }
+
+    static final class ExoTrackSnapshot {
+        final View exoView;
+        final boolean hasAudio;
+        final String url;
+        final File localFile;
+
+        ExoTrackSnapshot(View exoView, boolean hasAudio, String url, File localFile) {
+            this.exoView = exoView;
+            this.hasAudio = hasAudio;
+            this.url = url;
+            this.localFile = localFile;
+        }
+    }
+
+    /** Inspects an ExoPlayer controller (Lab/c;) independently of the metadata badge toggle. */
+    static ExoTrackSnapshot inspectExoController(Object exoController) {
+        if (exoController == null) return null;
+        try {
+            ensureExoFields(exoController.getClass());
+            Object viewObj = fExoView.get(exoController);
+            if (!(viewObj instanceof View)) return null;
+            View exoView = (View) viewObj;
+            Activity activity = unwrapActivity(exoView.getContext());
+            if (!isViewerActivity(activity)) return null;
+
+            Object player = fExoPlayer.get(exoController);
+            if (player == null) return null;
+            ensureExoPlayerMethods(player.getClass());
+
+            boolean hasAudio = false;
+            for (Method m : new Method[]{mExoFormatA, mExoFormatD}) {
+                if (m == null) continue;
+                try {
+                    Object f = m.invoke(player);
+                    if (f == null) continue;
+                    ensureFormatFields(f.getClass());
+                    String sample = (String) fFmtSample.get(f);
+                    if (sample != null && sample.startsWith("audio/")) {
+                        hasAudio = true;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            Uri uri = null;
+            Object uriObj = fExoUri.get(exoController);
+            if (uriObj instanceof Uri) {
+                uri = (Uri) uriObj;
+            } else {
+                Object tagged = exoView.getTag(TAG_EXO_URI);
+                if (tagged instanceof Uri) uri = (Uri) tagged;
+            }
+            String streamUrl = uri != null ? uri.toString() : null;
+            String originalUrl = resolveViewerOriginalUrl(exoController, activity);
+            File localFile = null;
+            if (uri != null && ("file".equalsIgnoreCase(uri.getScheme()) || uri.getScheme() == null)) {
+                localFile = resolveLocalMediaFile(uri.getPath());
+            }
+            String bestUrl = isHttpUrl(originalUrl) ? originalUrl : streamUrl;
+            return new ExoTrackSnapshot(exoView, hasAudio, bestUrl, localFile);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -775,7 +843,8 @@ public final class ImageMetadata {
 
             AlertDialog[] holder = new AlertDialog[1];
             boolean canExportSticker = WhatsAppStickers.isEnabled(activity)
-                    && (entry.kind == MetaEntry.KIND_GIF
+                    && (entry.kind == MetaEntry.KIND_IMAGE
+                    || entry.kind == MetaEntry.KIND_GIF
                     || (entry.kind == MetaEntry.KIND_VIDEO
                     && (entry.audioCodec == null || entry.audioCodec.isEmpty())));
             if (canExportSticker) {

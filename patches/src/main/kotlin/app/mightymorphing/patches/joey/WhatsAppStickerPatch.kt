@@ -138,5 +138,39 @@ internal val whatsAppStickerHooksPatch = bytecodePatch {
             """,
             ExternalLabel("joey_pv_options_item", selectMenu.instructions[0]),
         )
+
+        // 3. Lja/v;.onCreateView(...) — inject 1-tap WhatsApp sticker icon into
+        //    media_viewer_controls_container (works in PhotoViewer and BaseAlbumActivity).
+        val viewerCreateView = Fingerprint(
+            definingClass = "Lja/v;",
+            name = "onCreateView",
+            returnType = "Landroid/view/View;",
+            parameters = listOf(
+                "Landroid/view/LayoutInflater;",
+                "Landroid/view/ViewGroup;",
+                "Landroid/os/Bundle;",
+            ),
+        ).method
+        viewerCreateView.insertAt(
+            viewerCreateView.instructions.lastIndex,
+            """
+            invoke-static {p0}, $WHATSAPP_STICKERS->onViewerFragmentViewCreated(Ljava/lang/Object;)V
+            """,
+        )
+
+        // 4. Lab/c;.h0(ZI)V — show/hide bottom-bar sticker button once ExoPlayer resolves audio tracks
+        //    (independent of the Media info badge toggle).
+        val exoState = Fingerprint(
+            definingClass = "Lab/c;",
+            name = "h0",
+            returnType = "V",
+            parameters = listOf("Z", "I"),
+        ).method
+        exoState.insertAt(
+            0,
+            """
+            invoke-static {p0, p2}, $WHATSAPP_STICKERS->onViewerExoStateChanged(Ljava/lang/Object;I)V
+            """,
+        )
     }
 }

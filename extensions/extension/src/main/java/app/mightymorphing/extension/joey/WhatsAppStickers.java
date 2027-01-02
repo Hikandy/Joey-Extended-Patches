@@ -71,7 +71,12 @@ public final class WhatsAppStickers {
     private static final String TAG = "MorpheWAStickers";
     private static final String PREFS = "mighty_morphing";
     static final String KEY_ENABLED = "whatsapp_stickers_enabled";
-    static final String KEY_DIRECT_LONG_PRESS = "whatsapp_stickers_direct_long_press";
+    static final String KEY_DIRECT_LONG_PRESS = "whatsapp_stickers_direct_long_press_v2";
+    static final String KEY_ROLLING_PACK = "whatsapp_stickers_rolling_pack";
+
+    static final String TAG_BOTTOM_BTN_MARKER = "morphe_wa_bottom_btn";
+    private static final int TAG_VIEWER_STATE = 0x4d4f5742;
+    private static final int TAG_STICKER_BTN = 0x4d4f5743;
 
     static final String STORAGE_DIR_NAME = "whatsapp_stickers";
     static final String INDEX_FILE_NAME = "packs.json";
@@ -112,6 +117,14 @@ public final class WhatsAppStickers {
 
     private static volatile Boolean sEnabled;
     private static volatile Boolean sDirectLongPress;
+    private static volatile Boolean sRollingPack;
+
+    private static volatile boolean sFragFieldsResolved;
+    private static Field sFragRootField;
+    private static Field sFragControlsField;
+    private static Field sFragDownloadField;
+    private static Field sFragOrigUrlField;
+    private static Field sFragCleanUrlField;
 
     private WhatsAppStickers() {
     }
@@ -160,8 +173,8 @@ public final class WhatsAppStickers {
     public static boolean isDirectLongPress(Context context) {
         Boolean cached = sDirectLongPress;
         if (cached != null) return cached;
-        if (context == null) return false;
-        boolean value = prefs(context).getBoolean(KEY_DIRECT_LONG_PRESS, false);
+        if (context == null) return true;
+        boolean value = prefs(context).getBoolean(KEY_DIRECT_LONG_PRESS, true);
         sDirectLongPress = value;
         return value;
     }
@@ -170,6 +183,22 @@ public final class WhatsAppStickers {
         sDirectLongPress = direct;
         if (context != null) {
             prefs(context).edit().putBoolean(KEY_DIRECT_LONG_PRESS, direct).apply();
+        }
+    }
+
+    public static boolean isRollingPack(Context context) {
+        Boolean cached = sRollingPack;
+        if (cached != null) return cached;
+        if (context == null) return true;
+        boolean value = prefs(context).getBoolean(KEY_ROLLING_PACK, true);
+        sRollingPack = value;
+        return value;
+    }
+
+    public static void setRollingPack(Context context, boolean rolling) {
+        sRollingPack = rolling;
+        if (context != null) {
+            prefs(context).edit().putBoolean(KEY_ROLLING_PACK, rolling).apply();
         }
     }
 
@@ -242,12 +271,69 @@ public final class WhatsAppStickers {
     }
 
     static int selectTargetPackIndex(List<Integer> packSizes) {
+        return selectTargetPackIndex(packSizes, false);
+    }
+
+    static int selectTargetPackIndex(List<Integer> packSizes, boolean rolling) {
         if (packSizes == null || packSizes.isEmpty()) return 0;
+        if (rolling) return 0;
         for (int i = packSizes.size() - 1; i >= 0; i--) {
             Integer sz = packSizes.get(i);
             if (sz == null || sz < MAX_STICKERS_PER_PACK) return i;
         }
         return packSizes.size();
+    }
+
+    /** Prepends newest sticker at index 0; in rolling mode evicts oldest past 30 into evictedOut. */
+    static List<String> insertStickerInPackList(List<String> existing, String newFileName,
+                                                boolean rolling, List<String> evictedOut) {
+        List<String> out = new ArrayList<>((existing != null ? existing.size() : 0) + 1);
+        out.add(newFileName);
+        if (existing != null) {
+            out.addAll(existing);
+        }
+        if (rolling) {
+            while (out.size() > MAX_STICKERS_PER_PACK) {
+                String removed = out.remove(out.size() - 1);
+                if (evictedOut != null) evictedOut.add(removed);
+            }
+        }
+        return out;
+    }
+
+    static boolean isYoutubeUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.US);
+        return lower.contains("youtube.com") || lower.contains("youtu.be");
+    }
+
+    static boolean isLikelyVideoWithPossibleAudio(String url) {
+        if (url == null || url.isEmpty()) return false;
+        if (isYoutubeUrl(url)) return true;
+        if (isStickerCandidateUrl(url)) return false;
+        String lower = url.toLowerCase(Locale.US);
+        int hash = lower.indexOf('#');
+        if (hash >= 0) lower = lower.substring(0, hash);
+        int q = lower.indexOf('?');
+        String base = q >= 0 ? lower.substring(0, q) : lower;
+        if (lower.contains("v.redd.it") || lower.contains("watch.redd.it")
+                || lower.contains("redgifs.com") || lower.contains("streamable.com")) {
+            return true;
+        }
+        return base.endsWith(".mp4") || base.endsWith(".webm")
+                || base.endsWith(".m3u8") || base.endsWith(".mpd")
+                || base.endsWith(".mkv");
+    }
+
+    static boolean isStaticImageCandidateUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.US);
+        int hash = lower.indexOf('#');
+        if (hash >= 0) lower = lower.substring(0, hash);
+        int q = lower.indexOf('?');
+        String base = q >= 0 ? lower.substring(0, q) : lower;
+        return base.endsWith(".jpg") || base.endsWith(".jpeg")
+                || base.endsWith(".png") || base.endsWith(".webp");
     }
 
     static String packIdForIndex(int index) {
@@ -876,6 +962,18 @@ public final class WhatsAppStickers {
         return file.isFile() && file.length() > 0L ? file : null;
     }
 
+    private static int sNextVersionCache;
+
+    private static int initialVersionBase() {
+        return Math.max(100, (int) ((System.currentTimeMillis() / 1000L) - 1700000000L));
+    }
+
+    private static int nextMonotonicVersionLocked(int currentPackVersion) {
+        int next = Math.max(Math.max(sNextVersionCache + 1, currentPackVersion + 1), initialVersionBase());
+        sNextVersionCache = next;
+        return next;
+    }
+
     private static List<PackInfo> readPacksLocked(Context appCtx) {
         File idx = indexFile(appCtx);
         if (!idx.isFile()) return new ArrayList<>();
@@ -883,6 +981,8 @@ public final class WhatsAppStickers {
             byte[] raw = readAllBytes(idx, 512 * 1024);
             if (raw == null || raw.length == 0) return new ArrayList<>();
             JSONObject obj = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+            int persistedNext = obj.optInt("next_version", 0);
+            if (persistedNext > sNextVersionCache) sNextVersionCache = persistedNext;
             JSONArray arr = obj.optJSONArray("packs");
             if (arr == null) return new ArrayList<>();
             List<PackInfo> out = new ArrayList<>(arr.length());
@@ -893,6 +993,7 @@ public final class WhatsAppStickers {
                 if (!isSafeAssetSegment(id)) continue;
                 String name = p.optString("name", packNameForIndex(i));
                 int version = Math.max(1, p.optInt("version", 1));
+                if (version > sNextVersionCache) sNextVersionCache = version;
                 JSONArray st = p.optJSONArray("stickers");
                 List<String> list = new ArrayList<>();
                 if (st != null) {
@@ -926,6 +1027,7 @@ public final class WhatsAppStickers {
                 arr.put(obj);
             }
             JSONObject rootObj = new JSONObject();
+            rootObj.put("next_version", Math.max(sNextVersionCache, initialVersionBase()));
             rootObj.put("packs", arr);
             byte[] data = rootObj.toString().getBytes(StandardCharsets.UTF_8);
             File idx = indexFile(appCtx);
@@ -941,11 +1043,12 @@ public final class WhatsAppStickers {
     }
 
     private static PackInfo saveStickerToPack(Context appCtx, byte[] webpBytes, Bitmap traySource) {
+        boolean rolling = isRollingPack(appCtx);
         synchronized (PACK_LOCK) {
             List<PackInfo> packs = readPacksLocked(appCtx);
             List<Integer> sizes = new ArrayList<>(packs.size());
             for (PackInfo p : packs) sizes.add(p.stickers.size());
-            int idx = selectTargetPackIndex(sizes);
+            int idx = selectTargetPackIndex(sizes, rolling);
             PackInfo target;
             if (idx < packs.size()) {
                 target = packs.get(idx);
@@ -964,8 +1067,16 @@ public final class WhatsAppStickers {
                 Log.w(TAG, "failed saving sticker file", t);
                 return null;
             }
-            target.stickers.add(fileName);
-            target.version = Math.max(1, target.version) + 1;
+            List<String> evicted = new ArrayList<>();
+            List<String> updated = insertStickerInPackList(target.stickers, fileName, rolling, evicted);
+            target.stickers.clear();
+            target.stickers.addAll(updated);
+            for (String oldName : evicted) {
+                if (isSafeAssetSegment(oldName)) {
+                    new File(dir, oldName).delete();
+                }
+            }
+            target.version = nextMonotonicVersionLocked(target.version);
 
             if (target.stickers.size() == 1 || !new File(dir, TRAY_FILE_NAME).isFile()) {
                 ensureTrayIcon(dir, traySource);
@@ -978,6 +1089,41 @@ public final class WhatsAppStickers {
             notifyProviderChanged(appCtx, target.id);
             return new PackInfo(target.id, target.name, target.version, new ArrayList<>(target.stickers));
         }
+    }
+
+    private static PackInfo ensureLinkablePrimaryPackLocked(Context appCtx) {
+        List<PackInfo> packs = readPacksLocked(appCtx);
+        PackInfo primary = null;
+        for (PackInfo p : packs) {
+            if ("joey_anim_1".equals(p.id)) {
+                primary = p;
+                break;
+            }
+        }
+        if (primary == null) {
+            primary = new PackInfo("joey_anim_1", "Joey Stickers", nextMonotonicVersionLocked(0), new ArrayList<>());
+            packs.add(0, primary);
+        }
+        File dir = packDir(appCtx, primary.id);
+        if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        if (!new File(dir, TRAY_FILE_NAME).isFile()) {
+            ensureTrayIcon(dir, null);
+        }
+        ensurePadSticker(dir, PAD_1_FILE_NAME);
+        ensurePadSticker(dir, PAD_2_FILE_NAME);
+        if (primary.stickers.isEmpty()) {
+            File starter = new File(dir, "starter.webp");
+            if (!starter.isFile()) {
+                ensurePadSticker(dir, "starter.webp");
+            }
+            if (starter.isFile()) {
+                primary.stickers.add("starter.webp");
+                primary.version = nextMonotonicVersionLocked(primary.version);
+            }
+        }
+        writePacksLocked(appCtx, packs);
+        notifyProviderChanged(appCtx, primary.id);
+        return new PackInfo(primary.id, primary.name, primary.version, new ArrayList<>(primary.stickers));
     }
 
     @SuppressWarnings("deprecation")
@@ -1172,8 +1318,8 @@ public final class WhatsAppStickers {
         if (isPackWhitelisted(appCtx, targetWaPkg, pack.id)) {
             notifyProviderChanged(appCtx, pack.id);
             Toast.makeText(activity,
-                    "Added to " + pack.name + " (" + pack.stickers.size() + "/" + MAX_STICKERS_PER_PACK
-                            + ") \u2014 ready in WhatsApp!",
+                    "Added at #1 in " + pack.name + " (" + pack.stickers.size() + "/" + MAX_STICKERS_PER_PACK
+                            + ") \u2014 open WhatsApp \u2192 Stickers \u2192 + \u2192 My Stickers to refresh",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -1189,6 +1335,332 @@ public final class WhatsAppStickers {
             Toast.makeText(activity,
                     "Saved to " + pack.name + ", but could not open WhatsApp",
                     Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static boolean isPrimaryPackWhitelisted(Context context) {
+        if (context == null) return false;
+        Context appCtx = context.getApplicationContext();
+        for (String pkg : installedWhatsAppPackages(appCtx)) {
+            if (isPackWhitelisted(appCtx, pkg, "joey_anim_1")) return true;
+        }
+        return false;
+    }
+
+    public static void linkPrimaryPack(Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        Context appCtx = activity.getApplicationContext();
+        WeakReference<Activity> actRef = new WeakReference<>(activity);
+        STICKER_WORKER.execute(() -> {
+            PackInfo primary;
+            synchronized (PACK_LOCK) {
+                primary = ensureLinkablePrimaryPackLocked(appCtx);
+            }
+            if (primary == null) {
+                postToast(actRef, "Failed to prepare sticker pack");
+                return;
+            }
+            MAIN.post(() -> {
+                Activity live = actRef.get();
+                if (live == null || live.isFinishing()) return;
+                dispatchPackToWhatsApp(live, primary, null);
+            });
+        });
+    }
+
+    // endregion
+
+    // region 1-Tap Bottom-Bar Sticker Button (Media Viewer)
+
+    static final class ViewerStickerState {
+        final WeakReference<View> buttonRef;
+        final WeakReference<View> spacerRef;
+        String url;
+        String fallbackUrl;
+        File localFile;
+        Boolean hasAudio;
+
+        ViewerStickerState(View button, View spacer, String url, String fallbackUrl) {
+            this.buttonRef = new WeakReference<>(button);
+            this.spacerRef = new WeakReference<>(spacer);
+            this.url = url;
+            this.fallbackUrl = fallbackUrl;
+        }
+    }
+
+    private static void ensureFragFields(Class<?> fragCls) {
+        if (sFragFieldsResolved || fragCls == null) return;
+        sFragFieldsResolved = true;
+        try {
+            sFragRootField = declaredField(fragCls, "q");
+            sFragControlsField = declaredField(fragCls, "V");
+            sFragDownloadField = declaredField(fragCls, "P");
+            sFragOrigUrlField = declaredField(fragCls, "C");
+            sFragCleanUrlField = declaredField(fragCls, "A");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Field declaredField(Class<?> cls, String name) {
+        try {
+            Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String readStringField(Field f, Object target) {
+        if (f == null || target == null) return null;
+        try {
+            Object v = f.get(target);
+            return v instanceof String ? (String) v : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Hooked at end of Lja/v;.onCreateView(...) — injects 1-tap sticker icon beside Download. */
+    public static void onViewerFragmentViewCreated(Object fragment) {
+        if (fragment == null) return;
+        try {
+            ensureFragFields(fragment.getClass());
+            if (sFragRootField == null || sFragControlsField == null) return;
+            Object rootObj = sFragRootField.get(fragment);
+            Object controlsObj = sFragControlsField.get(fragment);
+            if (!(rootObj instanceof View) || !(controlsObj instanceof ViewGroup)) return;
+            View root = (View) rootObj;
+            ViewGroup controls = (ViewGroup) controlsObj;
+            Context ctx = root.getContext();
+            if (!isEnabled(ctx)) return;
+            if (controls.findViewWithTag(TAG_BOTTOM_BTN_MARKER) != null) return;
+
+            String origUrl = readStringField(sFragOrigUrlField, fragment);
+            String cleanUrl = readStringField(sFragCleanUrlField, fragment);
+            String bestUrl = (origUrl != null && !origUrl.isEmpty()) ? origUrl : cleanUrl;
+
+            float density = ctx.getResources().getDisplayMetrics().density;
+            int size = Math.round(40f * density);
+            int pad = Math.round(8f * density);
+
+            View spacer = new View(ctx);
+            android.widget.LinearLayout.LayoutParams spacerLp =
+                    new android.widget.LinearLayout.LayoutParams(0, 0, 1f);
+            spacer.setLayoutParams(spacerLp);
+
+            android.widget.ImageView btn = new android.widget.ImageView(ctx);
+            btn.setTag(TAG_BOTTOM_BTN_MARKER);
+            btn.setTag(TAG_STICKER_BTN, Boolean.TRUE);
+            android.widget.LinearLayout.LayoutParams btnLp =
+                    new android.widget.LinearLayout.LayoutParams(size, size);
+            btnLp.gravity = Gravity.CENTER_VERTICAL;
+            btn.setLayoutParams(btnLp);
+            btn.setPadding(pad, pad, pad, pad);
+            btn.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            btn.setContentDescription("Add as WhatsApp sticker");
+            btn.setClickable(true);
+            btn.setFocusable(true);
+            android.util.TypedValue bg = new android.util.TypedValue();
+            if (ctx.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, bg, true)) {
+                btn.setBackgroundResource(bg.resourceId);
+            }
+            btn.setImageDrawable(new StickerIconDrawable(density));
+            btn.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                onBottomStickerButtonClicked(root);
+            });
+
+            int insertIdx = controls.getChildCount();
+            Object dlObj = sFragDownloadField != null ? sFragDownloadField.get(fragment) : null;
+            if (dlObj instanceof View) {
+                int dlIdx = controls.indexOfChild((View) dlObj);
+                if (dlIdx >= 0) insertIdx = dlIdx + 1;
+            }
+            controls.addView(spacer, insertIdx);
+            controls.addView(btn, insertIdx + 1);
+
+            ViewerStickerState state = new ViewerStickerState(btn, spacer, bestUrl, cleanUrl);
+            root.setTag(TAG_VIEWER_STATE, state);
+
+            // Strict silent-only initial visibility: hide videos/YouTube until ExoPlayer confirms no audio.
+            if (isYoutubeUrl(bestUrl) || isYoutubeUrl(cleanUrl)) {
+                state.hasAudio = Boolean.TRUE;
+                applyStateVisibility(state, false);
+            } else if (isLikelyVideoWithPossibleAudio(bestUrl) || isLikelyVideoWithPossibleAudio(cleanUrl)) {
+                state.hasAudio = null;
+                applyStateVisibility(state, false);
+            } else {
+                state.hasAudio = Boolean.FALSE;
+                applyStateVisibility(state, true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyStateVisibility(ViewerStickerState state, boolean visible) {
+        if (state == null) return;
+        int vis = visible ? View.VISIBLE : View.GONE;
+        View btn = state.buttonRef.get();
+        View spacer = state.spacerRef.get();
+        if (btn != null && btn.getVisibility() != vis) btn.setVisibility(vis);
+        if (spacer != null && spacer.getVisibility() != vis) spacer.setVisibility(vis);
+    }
+
+    private static ViewerStickerState findViewerStateAncestor(View view) {
+        View cur = view;
+        for (int i = 0; i < 10 && cur != null; i++) {
+            Object tag = cur.getTag(TAG_VIEWER_STATE);
+            if (tag instanceof ViewerStickerState) return (ViewerStickerState) tag;
+            Object parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        return null;
+    }
+
+    /** Called by ImageMetadata when a static photo or GIF loads (independent of badge toggle). */
+    public static void onViewerStaticOrGifLoaded(View mediaView, String url, File cachedFile) {
+        if (mediaView == null) return;
+        Runnable update = () -> {
+            try {
+                ViewerStickerState state = findViewerStateAncestor(mediaView);
+                if (state == null) return;
+                if (cachedFile != null) state.localFile = cachedFile;
+                if (url != null && !url.isEmpty()) state.url = url;
+                state.hasAudio = Boolean.FALSE;
+                applyStateVisibility(state, isEnabled(mediaView.getContext()));
+            } catch (Throwable ignored) {
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            update.run();
+        } else {
+            MAIN.post(update);
+        }
+    }
+
+    /** Hooked at index 0 of Lab/c;.h0(ZI)V — hides sticker button if ExoPlayer stream has audio. */
+    public static void onViewerExoStateChanged(Object exoController, int playbackState) {
+        if (exoController == null || playbackState != 3) return;
+        try {
+            ImageMetadata.ExoTrackSnapshot snap = ImageMetadata.inspectExoController(exoController);
+            if (snap == null || snap.exoView == null) return;
+            ViewerStickerState state = findViewerStateAncestor(snap.exoView);
+            if (state == null) return;
+            state.hasAudio = snap.hasAudio;
+            if (snap.localFile != null) state.localFile = snap.localFile;
+            if (snap.url != null && !snap.url.isEmpty()) state.url = snap.url;
+            boolean show = !snap.hasAudio && isEnabled(snap.exoView.getContext());
+            applyStateVisibility(state, show);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void onBottomStickerButtonClicked(View root) {
+        if (root == null) return;
+        Activity activity = ImageMetadata.unwrapActivity(root.getContext());
+        if (activity == null || activity.isFinishing()) return;
+        if (!isEnabled(activity)) return;
+        Object tag = root.getTag(TAG_VIEWER_STATE);
+        ViewerStickerState state = tag instanceof ViewerStickerState ? (ViewerStickerState) tag : null;
+        if (state != null && Boolean.TRUE.equals(state.hasAudio)) {
+            return;
+        }
+        String primary = state != null ? state.url : null;
+        String fallback = state != null ? state.fallbackUrl : null;
+        File local = state != null ? state.localFile : null;
+        if ((primary == null || primary.isEmpty()) && local == null) {
+            ImageMetadata.ViewerMediaInfo info = ImageMetadata.inspectViewerMedia(activity);
+            if (info != null) {
+                if (info.hasAudio) return;
+                primary = info.url;
+                local = info.localFile;
+            }
+        }
+        if (primary == null || primary.isEmpty()) {
+            primary = readPhotoViewerUrl(activity);
+        }
+        exportMedia(activity, primary, fallback, local, null);
+    }
+
+    private static final class StickerIconDrawable extends android.graphics.drawable.Drawable {
+        private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+        private final RectF smile = new RectF();
+        private final android.graphics.Path corner = new android.graphics.Path();
+
+        StickerIconDrawable(float density) {
+            float w = Math.max(1.5f, 1.8f * density);
+            halo.setStyle(Paint.Style.STROKE);
+            halo.setStrokeCap(Paint.Cap.ROUND);
+            halo.setStrokeJoin(Paint.Join.ROUND);
+            halo.setStrokeWidth(w + Math.max(1f, 1.1f * density));
+            halo.setColor(0x88000000);
+
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setStrokeWidth(w);
+            stroke.setColor(0xEEFFFFFF);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            if (b.isEmpty()) return;
+            float cx = b.exactCenterX();
+            float cy = b.exactCenterY();
+            float side = Math.min(b.width(), b.height()) * 0.86f;
+            float half = side * 0.5f;
+            float r = side * 0.24f;
+            float l = cx - half;
+            float t = cy - half;
+            float ri = cx + half;
+            float bt = cy + half;
+            float fold = side * 0.30f;
+
+            box.set(l, t, ri, bt);
+            corner.reset();
+            corner.moveTo(ri - fold, bt);
+            corner.lineTo(ri - fold, bt - fold + r * 0.25f);
+            corner.quadTo(ri - fold, bt - fold, ri - fold + r * 0.25f, bt - fold);
+            corner.lineTo(ri, bt - fold);
+
+            smile.set(cx - side * 0.22f, cy - side * 0.14f, cx + side * 0.22f, cy + side * 0.22f);
+
+            drawLayer(canvas, l, t, ri, bt, r, fold, cx, cy, side, halo);
+            drawLayer(canvas, l, t, ri, bt, r, fold, cx, cy, side, stroke);
+        }
+
+        private void drawLayer(Canvas canvas, float l, float t, float ri, float bt,
+                               float r, float fold, float cx, float cy, float side, Paint p) {
+            canvas.drawRoundRect(box, r, r, p);
+            canvas.drawPath(corner, p);
+            canvas.drawArc(smile, 18f, 144f, false, p);
+            float eyeY = cy - side * 0.14f;
+            float eyeDx = side * 0.14f;
+            float eyeR = Math.max(1f, side * 0.045f);
+            Paint.Style prev = p.getStyle();
+            p.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(cx - eyeDx, eyeY, eyeR, p);
+            canvas.drawCircle(cx + eyeDx, eyeY, eyeR, p);
+            p.setStyle(prev);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            stroke.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            stroke.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
         }
     }
 
@@ -1341,16 +1813,18 @@ public final class WhatsAppStickers {
     private static boolean isViewerStickerEligible(Activity activity) {
         ImageMetadata.ViewerMediaInfo info = ImageMetadata.inspectViewerMedia(activity);
         if (info != null) {
+            if (info.kind == 0) return true; // KIND_IMAGE (static photo)
             if (info.kind == 1) return true; // KIND_GIF
-            if (info.kind == 2 && !info.hasAudio) {
-                return info.url == null || info.url.isEmpty()
-                        || ImageMetadata.isGifLikeUrl(info.url)
-                        || isStickerCandidateUrl(info.url);
+            if (info.kind == 2) {
+                return !info.hasAudio && !isYoutubeUrl(info.url);
             }
-            if (info.url != null && isStickerCandidateUrl(info.url)) return true;
+            if (info.url != null && (isStickerCandidateUrl(info.url) || isStaticImageCandidateUrl(info.url))) {
+                return true;
+            }
         }
         String url = readPhotoViewerUrl(activity);
-        return isStickerCandidateUrl(url);
+        if (isYoutubeUrl(url) || isLikelyVideoWithPossibleAudio(url)) return false;
+        return isStickerCandidateUrl(url) || isStaticImageCandidateUrl(url);
     }
 
     private static String readPhotoViewerUrl(Activity activity) {
@@ -1554,7 +2028,7 @@ public final class WhatsAppStickers {
                     PackInfo p = packs.get(i);
                     if (!p.stickers.isEmpty()) {
                         String removed = p.stickers.remove(p.stickers.size() - 1);
-                        p.version = Math.max(1, p.version) + 1;
+                        p.version = nextMonotonicVersionLocked(p.version);
                         new File(packDir(appCtx, p.id), removed).delete();
                         writePacksLocked(appCtx, packs);
                         notifyProviderChanged(appCtx, p.id);
@@ -1574,7 +2048,7 @@ public final class WhatsAppStickers {
                 List<PackInfo> packs = readPacksLocked(appCtx);
                 for (PackInfo p : packs) {
                     p.stickers.clear();
-                    p.version = Math.max(1, p.version) + 1;
+                    p.version = nextMonotonicVersionLocked(p.version);
                     deleteDirRecursive(packDir(appCtx, p.id));
                     notifyProviderChanged(appCtx, p.id);
                 }
