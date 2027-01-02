@@ -1,3 +1,13 @@
+## [2.2.28](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.27...v2.2.28) (2027-01-02)
+
+### ✨ New Features
+* **YouTube-style hold for 2× video speed:** Press and hold any actively playing video for `220 ms` across inline feed autoplay videos, comment-header videos, album video slides (`BaseAlbumActivity`), and fullscreen videos / native YouTube (`PhotoViewer`) to play at pitch-corrected `2×` speed with a compact `2× ▶▶` pill and haptic tick.
+* **Exact speed restore & zero gesture conflicts:** Releasing your finger (or cancelling, scrolling, pausing, or losing focus) restores the exact previous playback speed and pitch without opening posts or toggling controls, while keeping **Media Peek** (on static images/unplayed thumbnails), **Swipe to scrub**, and Predictive Back edge guards intact.
+* **Settings toggle & instant search:** Added **Hold for 2× video speed** (default ON) in Morphe Settings → Media (and YouTube player for standalone YouTube-only installs), indexed in Settings Search.
+
+### 🔧 Improvements
+* **Leak & 120 Hz smoothness guard coverage:** Added `runGcTestVideoHoldSpeed` in `MemoryLeakGuardTest` plus `VideoHoldSpeed` bytecode UI hot-path audits and frame-budget benchmarks in `SmoothnessGuardTest`.
+
 ## [2.2.27](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.26...v2.2.27) (2027-01-02)
 
 ### ✨ New Features

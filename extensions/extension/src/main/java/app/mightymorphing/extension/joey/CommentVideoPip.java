@@ -121,6 +121,23 @@ public final class CommentVideoPip {
         return h;
     }
 
+    static boolean hitsFloatingCard(Activity activity, float rawX, float rawY) {
+        if (activity == null) return false;
+        Session s;
+        synchronized (SESSIONS) {
+            s = SESSIONS.get(activity);
+        }
+        if (s == null || !s.floating) return false;
+        FrameLayout card = s.card();
+        if (card == null || !card.isShown() || card.getWidth() <= 0 || card.getHeight() <= 0) {
+            return false;
+        }
+        int[] loc = new int[2];
+        card.getLocationOnScreen(loc);
+        return rawX >= loc[0] && rawX < loc[0] + card.getWidth()
+                && rawY >= loc[1] && rawY < loc[1] + card.getHeight();
+    }
+
     private static final class Session {
         WeakReference<Object> fragmentRef = new WeakReference<>(null);
         WeakReference<View> rvRef = new WeakReference<>(null);

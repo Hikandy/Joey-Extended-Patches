@@ -138,6 +138,7 @@ public final class MemoryLeakGuardTest {
         runGcTestPredictiveBack();
         runGcTestCommentMediaPrefetch();
         runGcTestTurboLoader();
+        runGcTestVideoHoldSpeed();
 
         System.out.println("\nMemoryLeakGuardTest: passed=" + sPassed + " failed=" + sFailed);
         if (sFailed > 0) {
@@ -722,6 +723,56 @@ public final class MemoryLeakGuardTest {
             }
         }
         throw new NoSuchFieldException(name + " on " + cls.getName());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void runGcTestVideoHoldSpeed() throws Exception {
+        Class<?> cls = Class.forName(EXT_PKG + ".VideoHoldSpeed");
+        Class<?> sessionCls = Class.forName(EXT_PKG + ".VideoHoldSpeed$Session");
+        WeakHashMap<Object, Object> map =
+                (WeakHashMap<Object, Object>) staticField(cls, "SESSIONS").get(null);
+
+        Object fakeAct = allocate("android.app.Activity");
+        Object fakeView = allocate("android.view.View");
+        Object fakePlayer = new Object();
+        Object fakePill = allocate("android.widget.TextView");
+        Object fakeSession = UNSAFE.allocateInstance(sessionCls);
+
+        setField(fakeSession, "activityRef", new WeakReference<>(fakeAct));
+        setField(fakeSession, "targetViewRef", new WeakReference<>(fakeView));
+        setField(fakeSession, "activePlayerRef", new WeakReference<>(fakePlayer));
+        setField(fakeSession, "viewerPillRef", new WeakReference<>(fakePill));
+        List<WeakReference<Object>> tracked = new ArrayList<>();
+        tracked.add(new WeakReference<>(fakeView));
+        setField(fakeSession, "trackedExoViews", tracked);
+
+        synchronized (map) {
+            map.put(fakeAct, fakeSession);
+        }
+
+        WeakReference<Object> actRef = new WeakReference<>(fakeAct);
+        WeakReference<Object> viewRef = new WeakReference<>(fakeView);
+        WeakReference<Object> playerRef = new WeakReference<>(fakePlayer);
+        WeakReference<Object> pillRef = new WeakReference<>(fakePill);
+
+        fakeAct = null;
+        fakeView = null;
+        fakePlayer = null;
+        fakePill = null;
+        fakeSession = null;
+
+        boolean ok = awaitGc(actRef, viewRef, playerRef, pillRef);
+        synchronized (map) {
+            map.size();
+        }
+        if (ok) {
+            pass("GC VideoHoldSpeed: Activity, ExoView, Player, and Pill evicted");
+        } else {
+            fail("GC VideoHoldSpeed", "activity=" + (actRef.get() != null)
+                    + " view=" + (viewRef.get() != null)
+                    + " player=" + (playerRef.get() != null)
+                    + " pill=" + (pillRef.get() != null));
+        }
     }
 
     private static Unsafe obtainUnsafe() {

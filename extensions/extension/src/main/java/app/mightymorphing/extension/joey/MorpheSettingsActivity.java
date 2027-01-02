@@ -209,6 +209,12 @@ public final class MorpheSettingsActivity extends Activity {
             yt.addView(ytQuality);
             yt.addView(ytSponsorBlock);
             yt.addView(ytSbCategories);
+            if (!MorpheSettings.mediaEnhancementControls()) {
+                yt.addView(toggleRow(activity, "Hold for 2\u00D7 video speed",
+                        "Press and hold any playing video in the feed, comments, albums, or fullscreen viewer to play at 2\u00D7 speed",
+                        VideoHoldSpeed.isEnabled(activity),
+                        (btn, checked) -> VideoHoldSpeed.setEnabled(activity, checked)));
+            }
             column.addView(yt);
         }
         if (MorpheSettings.apiUsageControls()) {
@@ -278,6 +284,10 @@ public final class MorpheSettingsActivity extends Activity {
                     "Drag horizontally across videos and GIFs to seek smoothly",
                     VideoScrubber.isEnabled(activity),
                     (btn, checked) -> VideoScrubber.setEnabled(activity, checked)));
+            media.addView(toggleRow(activity, "Hold for 2\u00D7 video speed",
+                    "Press and hold any playing video in the feed, comments, albums, or fullscreen viewer to play at 2\u00D7 speed",
+                    VideoHoldSpeed.isEnabled(activity),
+                    (btn, checked) -> VideoHoldSpeed.setEnabled(activity, checked)));
             boolean pipEnabled = VideoPip.isEnabled(activity);
             View pipAutoEnter = toggleRow(activity, "Auto-enter PiP on Home",
                     "Automatically shrink playing videos into PiP when leaving the app",

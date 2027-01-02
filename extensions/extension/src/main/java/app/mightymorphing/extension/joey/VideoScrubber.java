@@ -133,6 +133,7 @@ public final class VideoScrubber {
     public static boolean onDispatchTouchEvent(Activity activity, MotionEvent event) {
         if (activity == null || event == null) return false;
         try {
+            if (VideoHoldSpeed.isHolding(activity)) return false;
             if (!isEnabled(activity)) return false;
             if (VideoPip.isInPip(activity)) return false;
             if (activity.isFinishing() || isAlbumActivity(activity.getClass())) return false;
@@ -383,6 +384,7 @@ public final class VideoScrubber {
             lastLabel = null;
 
             found.pauseForScrub();
+            VideoHoldSpeed.cancelHold(activity);
             dispatchCancel(activity, event);
             try {
                 View decor = activity.getWindow().getDecorView();

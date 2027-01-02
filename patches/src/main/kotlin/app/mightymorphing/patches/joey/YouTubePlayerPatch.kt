@@ -57,7 +57,7 @@ val youtubePlayerPatch = bytecodePatch(
     description = "Plays YouTube links from posts and comments in Joey's native ExoPlayer viewer with SponsorBlock auto-skip, centered-card feed autoplay (100 ms settle debounce), OkHttp HTTP/2 extraction, metadata prefetch, 50 MB LRU disk cache, auto-retry on playback error, hold-to-preview (Media Peek), timestamp auto-seek, configurable quality (default 720p), optional PotHelper PoToken support, and native downloads (with audio) from the viewer and post download icons. Extra settings in Joey Settings - Morphe Settings.",
 ) {
     compatibleWith(JOEY)
-    dependsOn(youtubePlayerManifestPatch, sponsorBlockHooksPatch)
+    dependsOn(youtubePlayerManifestPatch, sponsorBlockHooksPatch, videoHoldSpeedHooksPatch)
     extendWith("extensions/extension.mpe")
 
     execute {

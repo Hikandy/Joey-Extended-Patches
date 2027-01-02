@@ -362,6 +362,9 @@ public final class SettingsSearch {
             addMorphe(list, "YouTube player", "Preferred quality", "Maximum video resolution for YouTube playback", "youtube quality 720p 1080p 1440p");
             addMorphe(list, "YouTube player", "SponsorBlock auto-skip", "Skip sponsored segments, intros, and outros", "sponsorblock skip sponsor");
             addMorphe(list, "YouTube player", "SponsorBlock categories", "Choose which segments to skip", "sponsorblock categories");
+            if (!MorpheSettings.mediaEnhancementControls()) {
+                addMorphe(list, "YouTube player", "Hold for 2\u00D7 video speed", "Press and hold playing videos for 2x playback", "2x hold speed fast forward youtube video feed");
+            }
         }
         if (MorpheSettings.apiUsageControls()) {
             addMorphe(list, "API usage", "API usage badge", "Show live Reddit API hits in sidebar", "api quota badge");
@@ -378,6 +381,7 @@ public final class SettingsSearch {
             addMorphe(list, "Media", "Swipe albums closed", "Swipe up/down to close", "album dismiss swipe");
             addMorphe(list, "Media", "Super zoom", "Deep tiled zoom (20x+) on photos", "zoom photo sharp");
             addMorphe(list, "Media", "Swipe to scrub video", "Drag horizontally across videos and GIFs to seek", "scrub seek video");
+            addMorphe(list, "Media", "Hold for 2\u00D7 video speed", "Press and hold playing videos for 2x playback", "2x hold speed fast forward youtube video feed");
             addMorphe(list, "Media", "Video Picture-in-Picture (PiP)", "Pop playing videos into a floating PiP window", "pip floating video");
             addMorphe(list, "Media", "Auto-enter PiP on Home", "Shrink playing videos into PiP when leaving app", "pip home auto");
             addMorphe(list, "Media", "Comment scroll mini-player (PiP)", "Minimize post videos when scrolling comments", "miniplayer pip scroll comment");

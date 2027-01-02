@@ -129,6 +129,7 @@ public final class SmoothnessGuardTest {
         runBenchSmoothScrollingFastPaths();
         runBenchWhatsAppStickersHotPaths();
         runBenchSettingsSearchHotPaths();
+        runBenchVideoHoldSpeedHotPaths();
         runTestWhatsAppWorkerIsolation();
 
         System.out.println("\nSmoothnessGuardTest: passed=" + sPassed + " failed=" + sFailed);
@@ -244,6 +245,9 @@ public final class SmoothnessGuardTest {
                 "onViewerFragmentViewCreated", "onViewerExoStateChanged", "onViewerStaticOrGifLoaded")));
         audited.put("SettingsSearch", new HashSet<>(Arrays.asList(
                 "attachToJoeySettings", "filterEntries", "pulseHighlightRow")));
+        audited.put("VideoHoldSpeed", new HashSet<>(Arrays.asList(
+                "onDispatchTouchEvent", "onExoViewSetPlayer", "onExoViewSetVisibility",
+                "shouldSuppressPeek", "isEnabled")));
 
         String javap = new File(System.getProperty("java.home"), "bin/javap").getAbsolutePath();
         String pkgRel = EXT_PKG.replace('.', File.separatorChar);
@@ -557,6 +561,49 @@ public final class SmoothnessGuardTest {
             pass("Bench SettingsSearch filterEntries: 2000 queries x 150 entries in " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
         } else {
             fail("Bench SettingsSearch filterEntries", "took " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
+        }
+    }
+
+    private static void runBenchVideoHoldSpeedHotPaths() throws Exception {
+        Class<?> cls = Class.forName(EXT_PKG + ".VideoHoldSpeed");
+        Method isEnabled = cls.getMethod("isEnabled", android.content.Context.class);
+        Method isEdge = cls.getMethod("isInEdgeGuard", float.class, int.class, float.class);
+        Method inSlop = cls.getMethod("isWithinHoldSlop", float.class, float.class, float.class);
+        Method formatPill = cls.getMethod("formatSpeedPillText", float.class);
+        Method suppressPeek = cls.getMethod("shouldSuppressPeek", android.view.View.class);
+
+        if (!Boolean.TRUE.equals(isEnabled.invoke(null, (Object) null))) {
+            fail("Bench VideoHoldSpeed defaults", "isEnabled(null) should be true");
+            return;
+        }
+        String pill = (String) formatPill.invoke(null, 2.0f);
+        if (!"2\u00D7 \u25B6\u25B6".equals(pill)) {
+            fail("Bench VideoHoldSpeed pill text", "unexpected pill=" + pill);
+            return;
+        }
+
+        // Warmup
+        for (int i = 0; i < 200; i++) {
+            isEnabled.invoke(null, (Object) null);
+            isEdge.invoke(null, 500f, 1080, 72f);
+            inSlop.invoke(null, 3f, 4f, 24f);
+            formatPill.invoke(null, 2.0f);
+            suppressPeek.invoke(null, (Object) null);
+        }
+        long startNs = System.nanoTime();
+        int sink = 0;
+        for (int i = 0; i < BENCH_ITERS; i++) {
+            if (Boolean.TRUE.equals(isEnabled.invoke(null, (Object) null))) sink++;
+            if (!Boolean.TRUE.equals(isEdge.invoke(null, 500f, 1080, 72f))) sink++;
+            if (Boolean.TRUE.equals(inSlop.invoke(null, 3f, 4f, 24f))) sink++;
+            sink += ((String) formatPill.invoke(null, 2.0f)).length();
+            if (!Boolean.TRUE.equals(suppressPeek.invoke(null, (Object) null))) sink++;
+        }
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+        if (elapsedMs <= HOT_PATH_BUDGET_MS && sink > 0) {
+            pass("Bench VideoHoldSpeed hot paths: " + BENCH_ITERS + " iters in " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
+        } else {
+            fail("Bench VideoHoldSpeed hot paths", "took " + elapsedMs + " ms (budget " + HOT_PATH_BUDGET_MS + " ms)");
         }
     }
 
