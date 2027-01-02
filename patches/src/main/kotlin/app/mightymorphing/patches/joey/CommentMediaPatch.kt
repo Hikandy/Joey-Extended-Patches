@@ -32,7 +32,7 @@ val commentMediaPatch = bytecodePatch(
 ) {
     compatibleWith(JOEY)
 
-    dependsOn(problemReportPatch)
+    dependsOn(problemReportPatch, whatsAppStickerHooksPatch)
 
     extendWith("extensions/extension.mpe")
 

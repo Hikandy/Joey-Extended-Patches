@@ -1485,6 +1485,84 @@ public final class CommentMedia {
     private static float pressedX;
     private static float pressedY;
     private static boolean resizing;
+    private static boolean longPressFired;
+    private static final Runnable LONG_PRESS_TASK = CommentMedia::onInlineLongPressTimeout;
+
+    static boolean isStickerEligibleSpan(MediaSpan span) {
+        return span != null && span.framed && !span.youtube
+                && (span.gif || span.playLink || (span.drawable instanceof Animatable));
+    }
+
+    /** RAM-only cache peek (safe on UI thread; zero disk I/O). */
+    static byte[] peekRamCache(Context ctx, String... urls) {
+        if (urls == null) return null;
+        long limit = ctx == null ? 50L * 1024 * 1024 : MorpheSettings.mediaLimitBytes(ctx);
+        for (String u : urls) {
+            if (u == null || u.isEmpty()) continue;
+            byte[] hit = CACHE.get(u + "#" + limit);
+            if (hit != null && hit.length > 0) return hit;
+            hit = CACHE.get(u + "#-1");
+            if (hit != null && hit.length > 0) return hit;
+        }
+        return null;
+    }
+
+    /** Background-only cache/disk/network loader for WhatsApp sticker export. */
+    static byte[] loadOrFetchBytesBlocking(Context ctx, String... urls) {
+        if (urls == null) return null;
+        long limit = ctx == null ? 50L * 1024 * 1024 : MorpheSettings.mediaLimitBytes(ctx);
+        for (String u : urls) {
+            if (u == null || u.isEmpty()) continue;
+            byte[] ram = CACHE.get(u + "#" + limit);
+            if (ram != null && ram.length > 0) return ram;
+            ram = CACHE.get(u + "#-1");
+            if (ram != null && ram.length > 0) return ram;
+            byte[] disk = readDiskCache(u + "#" + limit);
+            if (disk != null && disk.length > 0) return disk;
+            disk = readDiskCache(u + "#-1");
+            if (disk != null && disk.length > 0) return disk;
+        }
+        for (String u : urls) {
+            if (u == null || u.isEmpty()) continue;
+            try {
+                String lower = u.toLowerCase(Locale.US);
+                if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                    Grab g = fetch(u, limit);
+                    if (g != null && g.bytes != null && g.bytes.length > 0 && !g.partial) {
+                        return g.bytes;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static void cancelPendingInlineLongPress() {
+        MAIN.removeCallbacks(LONG_PRESS_TASK);
+    }
+
+    private static void onInlineLongPressTimeout() {
+        try {
+            TextView tv = pressedView != null ? pressedView.get() : null;
+            MediaSpan span = pressedSpan;
+            if (tv == null || span == null || resizing || !tv.isAttachedToWindow()) return;
+            if (!isStickerEligibleSpan(span)) return;
+            Context ctx = tv.getContext();
+            if (!WhatsAppStickers.isEnabled(ctx)) return;
+            Activity act = ImageMetadata.unwrapActivity(ctx);
+            if (act == null || act.isFinishing()) return;
+            longPressFired = true;
+            tv.setLongClickable(true);
+            tv.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            String primary = span.resolvedGifUrl != null && !span.resolvedGifUrl.isEmpty()
+                    ? span.resolvedGifUrl : span.url;
+            byte[] ramBytes = peekRamCache(ctx, primary, span.url, span.href);
+            WhatsAppStickers.onCommentGifLongPress(act, primary, span.href, ramBytes);
+        } catch (Throwable t) {
+            Log.w(TAG, "inline long press failed", t);
+        }
+    }
 
     /**
      * Called first in Joey's comment link handler. Returns null when the touch is not on a GIF
@@ -1495,8 +1573,11 @@ public final class CommentMedia {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 resizing = false;
+                longPressFired = false;
+                cancelPendingInlineLongPress();
                 MediaSpan hit = hit(view, text, event);
-                Log.d(TAG, "touch down resize=" + MorpheSettings.resizeEnabled(view.getContext())
+                boolean resizeOn = MorpheSettings.resizeEnabled(view.getContext());
+                Log.d(TAG, "touch down resize=" + resizeOn
                         + " media=" + (hit != null));
                 if (hit == null) {
                     pressedSpan = null;
@@ -1506,23 +1587,34 @@ public final class CommentMedia {
                 pressedSpan = hit;
                 pressedX = event.getX();
                 pressedY = event.getY();
-                if (MorpheSettings.resizeEnabled(view.getContext())) {
+                boolean stickerLongPressOn = WhatsAppStickers.isEnabled(view.getContext())
+                        && isStickerEligibleSpan(hit);
+                if (resizeOn || stickerLongPressOn) {
                     // Joey posts the comment selection menu on press-down, before this runs.
                     view.setLongClickable(false);
                     view.cancelLongPress();
-                    if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                if (resizeOn && view.getParent() != null) {
+                    view.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                if (stickerLongPressOn) {
+                    MAIN.postDelayed(LONG_PRESS_TASK, ViewConfiguration.getLongPressTimeout());
                 }
                 return Boolean.TRUE;
             }
             if (pressedSpan == null || pressedView == null || pressedView.get() != view) return null;
 
             if (action == MotionEvent.ACTION_MOVE) {
+                if (longPressFired) {
+                    return Boolean.TRUE;
+                }
                 if (MorpheSettings.resizeEnabled(view.getContext())) {
                     int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
                     if (!resizing) {
                         float dx = Math.abs(event.getX() - pressedX);
                         float dy = Math.abs(event.getY() - pressedY);
                         if (dx <= slop && dy <= slop) return Boolean.TRUE;
+                        cancelPendingInlineLongPress();
                         // Only a straight up or down drag is the comment list. Any sideways drag resizes.
                         if (dx <= slop && dy > slop) {
                             pressedSpan = null;
@@ -1542,12 +1634,16 @@ public final class CommentMedia {
                 }
                 int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
                 if (Math.abs(event.getX() - pressedX) > slop || Math.abs(event.getY() - pressedY) > slop) {
+                    cancelPendingInlineLongPress();
                     pressedSpan = null;
+                    view.setLongClickable(true);
                 }
                 return Boolean.TRUE;
             }
+            cancelPendingInlineLongPress();
             if (resizing) {
                 resizing = false;
+                longPressFired = false;
                 pressedSpan = null;
                 view.setLongClickable(true);
                 return Boolean.TRUE;
@@ -1555,6 +1651,10 @@ public final class CommentMedia {
             view.setLongClickable(true);
             MediaSpan pressed = pressedSpan;
             pressedSpan = null;
+            if (longPressFired) {
+                longPressFired = false;
+                return Boolean.TRUE;
+            }
             if (action == MotionEvent.ACTION_UP && hit(view, text, event) == pressed) {
                 noteTap(pressed);
                 return new URLSpan(pressed.href);
@@ -1562,6 +1662,8 @@ public final class CommentMedia {
             return Boolean.TRUE;
         } catch (Throwable t) {
             Log.w(TAG, "touch failed", t);
+            cancelPendingInlineLongPress();
+            longPressFired = false;
             pressedSpan = null;
             return null;
         }

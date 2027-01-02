@@ -774,7 +774,25 @@ public final class ImageMetadata {
             page.addView(MorpheDialog.scroller(activity, list));
 
             AlertDialog[] holder = new AlertDialog[1];
-            TextView close = MorpheDialog.action(activity, "Close", MorpheDialog.GOLD);
+            boolean canExportSticker = WhatsAppStickers.isEnabled(activity)
+                    && (entry.kind == MetaEntry.KIND_GIF
+                    || (entry.kind == MetaEntry.KIND_VIDEO
+                    && (entry.audioCodec == null || entry.audioCodec.isEmpty())));
+            if (canExportSticker) {
+                float density = activity.getResources().getDisplayMetrics().density;
+                TextView stickerBtn = MorpheDialog.action(activity, "Add as WhatsApp sticker", MorpheDialog.GOLD);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = Math.round(10 * density);
+                stickerBtn.setLayoutParams(slp);
+                stickerBtn.setOnClickListener(v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    WhatsAppStickers.exportMedia(activity, entry.url, entry.cachedFile, null);
+                });
+                page.addView(stickerBtn);
+            }
+
+            TextView close = MorpheDialog.action(activity, "Close", canExportSticker ? MorpheDialog.SUB : MorpheDialog.GOLD);
             close.setOnClickListener(v -> {
                 if (holder[0] != null) holder[0].dismiss();
             });
@@ -1089,7 +1107,64 @@ public final class ImageMetadata {
         return false;
     }
 
-    private static Activity unwrapActivity(Context context) {
+    static final class ViewerMediaInfo {
+        final int kind;
+        final boolean hasAudio;
+        final String url;
+        final File localFile;
+
+        ViewerMediaInfo(int kind, boolean hasAudio, String url, File localFile) {
+            this.kind = kind;
+            this.hasAudio = hasAudio;
+            this.url = url;
+            this.localFile = localFile;
+        }
+    }
+
+    /** Fast bounded in-memory decor scan returning metadata already attached by ImageMetadata. */
+    static ViewerMediaInfo inspectViewerMedia(Activity activity) {
+        if (activity == null || activity.getWindow() == null) return null;
+        try {
+            View root = activity.getWindow().getDecorView();
+            if (root == null) return null;
+            java.util.ArrayDeque<View> stack = new java.util.ArrayDeque<>();
+            stack.push(root);
+            int visited = 0;
+            ViewerMediaInfo fallback = null;
+            while (!stack.isEmpty() && visited < 64) {
+                View v = stack.pop();
+                visited++;
+                Object metaTag = v.getTag(TAG_META);
+                if (metaTag instanceof MetaEntry) {
+                    MetaEntry e = (MetaEntry) metaTag;
+                    boolean hasAudio = e.audioCodec != null && !e.audioCodec.isEmpty();
+                    return new ViewerMediaInfo(e.kind, hasAudio, e.url, e.cachedFile);
+                }
+                if (fallback == null) {
+                    Object uriTag = v.getTag(TAG_EXO_URI);
+                    if (uriTag instanceof Uri) {
+                        Uri u = (Uri) uriTag;
+                        File local = ("file".equalsIgnoreCase(u.getScheme()) || u.getScheme() == null)
+                                ? resolveLocalMediaFile(u.getPath()) : null;
+                        fallback = new ViewerMediaInfo(MetaEntry.KIND_VIDEO, false, u.toString(), local);
+                    }
+                }
+                if (v instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup vg = (android.view.ViewGroup) v;
+                    int count = vg.getChildCount();
+                    for (int i = 0; i < count && stack.size() < 64; i++) {
+                        View child = vg.getChildAt(i);
+                        if (child != null) stack.push(child);
+                    }
+                }
+            }
+            return fallback;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static Activity unwrapActivity(Context context) {
         Context cur = context;
         for (int i = 0; i < 8 && cur != null; i++) {
             if (cur instanceof Activity) return (Activity) cur;

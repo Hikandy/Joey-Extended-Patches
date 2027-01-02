@@ -131,16 +131,28 @@ public final class ModernUi {
         sContextRef = new WeakReference<>(context.getApplicationContext());
     }
 
+    private static volatile java.lang.reflect.Method sMyAppGetMethod;
+    private static volatile boolean sMyAppLookupFailed;
+
     public static Context getContext() {
         Context held = sContextRef != null ? sContextRef.get() : null;
         if (held != null) return held;
-        try {
-            Object app = Class.forName("o.o.joey.MyApplication").getMethod("p").invoke(null);
-            if (app instanceof Context) {
-                setContext((Context) app);
-                return (Context) app;
+        if (!sMyAppLookupFailed) {
+            try {
+                java.lang.reflect.Method m = sMyAppGetMethod;
+                if (m == null) {
+                    m = Class.forName("o.o.joey.MyApplication").getMethod("p");
+                    sMyAppGetMethod = m;
+                }
+                Object app = m.invoke(null);
+                if (app instanceof Context) {
+                    setContext((Context) app);
+                    return (Context) app;
+                }
+            } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+                sMyAppLookupFailed = true;
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         return null;
     }

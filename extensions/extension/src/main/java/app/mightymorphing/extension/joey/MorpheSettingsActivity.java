@@ -119,6 +119,9 @@ public final class MorpheSettingsActivity extends Activity {
             sheet.addView(dragRow);
             sheet.addView(handleRow);
             applyCommentRows(activity);
+            if (!MorpheSettings.mediaEnhancementControls()) {
+                addWhatsAppStickerRows(sheet, activity);
+            }
             column.addView(sheet);
         }
         if (MorpheSettings.rateLimitControls()) {
@@ -317,6 +320,7 @@ public final class MorpheSettingsActivity extends Activity {
                     "Show resolution, size, codec and details on photos, videos and GIFs",
                     MorpheSettings.imageMetadataBadge(activity),
                     (btn, checked) -> MorpheSettings.saveImageMetadataBadge(activity, checked)));
+            addWhatsAppStickerRows(media, activity);
             media.addView(toggleRow(activity, "Remove share-as-image branding",
                     "Omit the Joey for Reddit footer at the bottom of shared post and comment screenshots",
                     MorpheSettings.removeShareImageWatermark(activity),
@@ -1105,6 +1109,29 @@ public final class MorpheSettingsActivity extends Activity {
         return actionRow(activity, "Post info line",
                 "The line under the title: subreddit, points, author, time and more, and their order.",
                 () -> PostLayout.showDetails(activity));
+    }
+
+    private void addWhatsAppStickerRows(LinearLayout card, Activity activity) {
+        boolean waOn = WhatsAppStickers.isEnabled(activity);
+        View waDirect = toggleRow(activity, "Export immediately on GIF long-press",
+                "Convert and send to WhatsApp as soon as you long-press a comment GIF without a menu prompt",
+                WhatsAppStickers.isDirectLongPress(activity),
+                (btn, checked) -> WhatsAppStickers.setDirectLongPress(activity, checked));
+        View waManage = actionRow(activity, "Manage WhatsApp stickers",
+                WhatsAppStickers.summaryText(activity),
+                () -> WhatsAppStickers.showManagerDialog(activity));
+        setRowEnabled(waDirect, waOn);
+        setRowEnabled(waManage, waOn);
+        card.addView(toggleRow(activity, "WhatsApp sticker export",
+                "Export inline comment GIFs (long-press) and post GIFs directly to WhatsApp as animated stickers",
+                waOn,
+                (btn, checked) -> {
+                    WhatsAppStickers.setEnabled(activity, checked);
+                    setRowEnabled(waDirect, checked);
+                    setRowEnabled(waManage, checked);
+                }));
+        card.addView(waDirect);
+        card.addView(waManage);
     }
 
     private void pickMaterialAccent(Activity activity, TextView value) {

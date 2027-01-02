@@ -5,6 +5,24 @@ Earlier history (`v1.0.0`–`v1.7.0`) is preserved below from upstream **Mighty 
 
 ---
 
+## [2.2.26](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.25...v2.2.26) (2027-01-02)
+
+### Features
+* **Direct WhatsApp animated sticker export (`WhatsAppStickerProvider.java`, `WhatsAppStickers.java`, `WhatsAppStickerPatch.kt`, `CommentMedia.java`, `ImageMetadata.java`, `MorpheSettingsActivity.java`):**
+  * **Long-press inline comment GIFs** (Giphy `200.webp`, `.gif`, comment videos) to export them directly as `512 × 512` Animated WebP stickers (`<= 480 KB`, `<= 9.5 s`, transparent letterbox) to **WhatsApp (`com.whatsapp`)** and **WhatsApp Business (`com.whatsapp.w4b`)**.
+  * Also available from **`PhotoViewer`'s `⋮` overflow menu** (`"Add as WhatsApp sticker"`) and **`ImageMetadata`'s `"GIF details"` / silent `"Video details"` dialog**.
+  * Pure-Java RFC 9649 RIFF Animated WebP muxer & demuxer (zero native `.so`), auto-padding packs with 1–2 stickers to WhatsApp's `3..30` requirement (`pad_1.webp` / `pad_2.webp`), automatic pack rollover after `30` stickers (`Joey Stickers 2`), and whitelist-aware `ENABLE_STICKER_PACK` / `notifyChange` sync.
+  * Runs strictly on a single low-priority background daemon thread (`morphe-whatsapp-sticker`) with zero UI/Context static references and zero network overhead when already cached inline.
+  * Added **WhatsApp sticker export**, **Export immediately on GIF long-press**, and **Manage WhatsApp stickers** controls in **Morphe Settings → Media** (and **Comments** fallback when only `Inline comment media` is patched).
+
+### Testing & Verification
+* **Automated 120 Hz Smoothness Guard (`tools/smoothness-guard/SmoothnessGuardTest.java`, `:patches:verifySmoothness`):**
+  * Wired into `:patches:check` and `:patches:generatePatchesList` alongside `:patches:verifyMemoryLeaks`.
+  * Verifies `SmoothScrollingPatch.kt` 120 Hz hooks, native open animation defaults & parallax hold, absence of reverted split-zone gesture hijack, `javap -c -p` bytecode audit of UI hot-path methods (forbidding blocking waits, network calls, disk stream opens, and synchronous decode/encode on the main thread), bounded background worker pools, and JVM frame-budget micro-benchmarks.
+* **Eliminated uncached `Class.forName("o.o.joey.MyApplication")` hot-path lookups (`ModernUi.java`, `SmoothScrolling.java`):** Immediately caught by the new `SmoothnessGuardTest` frame-budget benchmark; added cached `Method` + negative-cache guards (`sMyAppGetMethod` / `sMyAppLookupFailed`).
+
+---
+
 ## [2.2.25](https://github.com/Hikandy/Joey-Extended-Patches/compare/v2.2.24...v2.2.25) (2027-01-01)
 
 ### Removed

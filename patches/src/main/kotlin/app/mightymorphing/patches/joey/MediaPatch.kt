@@ -57,7 +57,7 @@ private val mediaResources = resourcePatch {
 internal val mediaHooksPatch = bytecodePatch {
     compatibleWith(JOEY)
 
-    dependsOn(mediaResources, dismissWithoutTearingPatch, hideReadLoadMoreHooksPatch)
+    dependsOn(mediaResources, dismissWithoutTearingPatch, hideReadLoadMoreHooksPatch, whatsAppStickerHooksPatch)
     extendWith("extensions/extension.mpe")
 
     execute {

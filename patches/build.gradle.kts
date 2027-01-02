@@ -113,14 +113,105 @@ tasks {
         }
     }
 
+    val verifySmoothness = register("verifySmoothness") {
+        description = "Run 120 Hz smoothness regression guards, bytecode UI hot-path audit, and frame-budget benchmarks"
+        group = "verification"
+
+        val extCompileTask = ":extensions:extension:compileReleaseJavaWithJavac"
+        dependsOn(extCompileTask)
+
+        val repoRoot = rootProject.projectDir
+        val smoothGuardDir = repoRoot.resolve("tools/smoothness-guard")
+        val leakStubsDir = repoRoot.resolve("tools/leak-guard/stubs")
+        val testSource = smoothGuardDir.resolve("SmoothnessGuardTest.java")
+        val extClassesDir = rootProject.projectDir.resolve(
+            "extensions/extension/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
+        )
+        val outDir = layout.buildDirectory.dir("smoothness-guard").get().asFile
+
+        inputs.dir(smoothGuardDir)
+        inputs.dir(extClassesDir)
+        outputs.dir(outDir)
+
+        doLast {
+            val sdkCandidates = mutableListOf<File>()
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { sdkCandidates.add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { sdkCandidates.add(File(it)) }
+            val localProps = repoRoot.resolve("local.properties")
+            if (localProps.isFile) {
+                localProps.readLines().firstOrNull { it.startsWith("sdk.dir=") }?.let { line ->
+                    sdkCandidates.add(File(line.substringAfter("sdk.dir=").trim()))
+                }
+            }
+            sdkCandidates.add(File("/opt/android-sdk"))
+
+            var androidJar: File? = null
+            for (sdk in sdkCandidates) {
+                val platforms = File(sdk, "platforms")
+                if (platforms.isDirectory) {
+                    val found = platforms.listFiles()
+                        ?.filter { it.isDirectory && File(it, "android.jar").isFile }
+                        ?.sortedByDescending { it.name }
+                        ?.firstOrNull()
+                    if (found != null) {
+                        androidJar = File(found, "android.jar")
+                        break
+                    }
+                }
+            }
+            if (androidJar == null || !androidJar.isFile) {
+                throw GradleException("verifySmoothness: could not locate android.jar (checked ANDROID_HOME, ANDROID_SDK_ROOT, local.properties, /opt/android-sdk)")
+            }
+
+            if (!extClassesDir.isDirectory) {
+                throw GradleException("verifySmoothness: compiled extension classes not found at $extClassesDir")
+            }
+
+            outDir.mkdirs()
+            val javaHome = System.getProperty("java.home")
+            val javac = File(javaHome, "bin/javac").absolutePath
+            val javaBin = File(javaHome, "bin/java").absolutePath
+            val cp = listOf(extClassesDir.absolutePath, androidJar.absolutePath).joinToString(File.pathSeparator)
+
+            val sources = mutableListOf(testSource.absolutePath)
+            if (leakStubsDir.isDirectory) {
+                leakStubsDir.walkTopDown().filter { it.isFile && it.extension == "java" }.forEach {
+                    sources.add(it.absolutePath)
+                }
+            }
+            val compileCmd = mutableListOf(javac, "-cp", cp, "-d", outDir.absolutePath)
+            compileCmd.addAll(sources)
+            val compileProc = ProcessBuilder(compileCmd)
+                .redirectErrorStream(true)
+                .start()
+            val compileOut = compileProc.inputStream.bufferedReader().readText()
+            val compileExit = compileProc.waitFor()
+            if (compileExit != 0) {
+                throw GradleException("verifySmoothness: failed to compile SmoothnessGuardTest:\n$compileOut")
+            }
+
+            val runCp = listOf(outDir.absolutePath, extClassesDir.absolutePath, androidJar.absolutePath)
+                .joinToString(File.pathSeparator)
+            val runProc = ProcessBuilder(javaBin, "-cp", runCp, "SmoothnessGuardTest", extClassesDir.absolutePath, repoRoot.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val runOut = runProc.inputStream.bufferedReader().readText()
+            val runExit = runProc.waitFor()
+            logger.lifecycle(runOut.trimEnd())
+            if (runExit != 0) {
+                throw GradleException("verifySmoothness failed (exit $runExit)")
+            }
+        }
+    }
+
     named("check") {
-        dependsOn(verifyMemoryLeaks)
+        dependsOn(verifyMemoryLeaks, verifySmoothness)
     }
 
     register<JavaExec>("generatePatchesList") {
         description = "Build patch with patch list"
 
-        dependsOn(build, verifyMemoryLeaks)
+        dependsOn(build, verifyMemoryLeaks, verifySmoothness)
 
         classpath = sourceSets["main"].runtimeClasspath + patchListGeneratorClasspath
         mainClass.set("util.PatchListGeneratorKt")

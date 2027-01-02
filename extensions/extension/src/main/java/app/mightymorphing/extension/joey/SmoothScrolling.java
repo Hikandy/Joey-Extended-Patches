@@ -116,6 +116,7 @@ public final class SmoothScrolling {
 
     // Cached reflection handles (resolved lazily, null-safe for JVM unit tests).
     private static volatile Method sMyAppGet;
+    private static volatile boolean sMyAppLookupFailed;
     private static volatile Method sPaCReinit;
     private static volatile Method sPaCGetLoader;
     private static volatile Method sPaCGetOptions;
@@ -249,6 +250,7 @@ public final class SmoothScrolling {
     static void resetForTest(boolean enabled) {
         sEnabled = enabled;
         sAppContext = null;
+        sMyAppLookupFailed = false;
         sPrefsWatched = false;
         sTrimRegistered.set(false);
         sCachedSettingsAtMs = 0L;
@@ -286,19 +288,23 @@ public final class SmoothScrolling {
             }
         } catch (Throwable ignored) {
         }
-        try {
-            Method m = sMyAppGet;
-            if (m == null) {
-                Class<?> cls = Class.forName("o.o.joey.MyApplication");
-                m = cls.getMethod("p");
-                sMyAppGet = m;
+        if (!sMyAppLookupFailed) {
+            try {
+                Method m = sMyAppGet;
+                if (m == null) {
+                    Class<?> cls = Class.forName("o.o.joey.MyApplication");
+                    m = cls.getMethod("p");
+                    sMyAppGet = m;
+                }
+                Object app = m.invoke(null);
+                if (app instanceof Context) {
+                    sAppContext = (Context) app;
+                    return sAppContext;
+                }
+            } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+                sMyAppLookupFailed = true;
+            } catch (Throwable ignored) {
             }
-            Object app = m.invoke(null);
-            if (app instanceof Context) {
-                sAppContext = (Context) app;
-                return sAppContext;
-            }
-        } catch (Throwable ignored) {
         }
         return null;
     }
